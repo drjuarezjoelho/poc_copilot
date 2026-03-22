@@ -84,6 +84,12 @@ def structure_voice_note():
         objective = "Pendente testes de impacto e força (Ex: Neer, Hawkins, Jobe)."
         plan = "Analisar restrição da amplitude de movimento no exame físico para definir conduta terapêutica."
         
+    # Medicina Regenerativa / Ortobiológicos
+    elif any(term in raw_text for term in ["regenerativa", "prp", "hialuronic", "hialurônico", "viscossup", "proloterapia", "ortobiológico", "bmac"]):
+        assessment = "Hipótese: Indicação de Terapia Regenerativa (Ortobiológicos)."
+        objective = "Avaliar grau de lesão tecidual e inflamação sistêmica base."
+        plan = "Verificar o Terreno Biológico (ex: PCR, Vit D, status metabólico) para otimizar o preparo do solo antes da intervenção."
+
     # Genérico se falar só dor
     elif "dor" in raw_text:
         assessment = "Hipótese: Algia inespecífica no sistema musculoesquelético."
@@ -139,6 +145,11 @@ def evolve_plan():
         else:
             response["assessment"] = "Exames avaliados. Avaliar integração com quadro ortopédico geral."
             response["plan"] = "Manter acompanhamento clínico e prosseguir investigação se necessário."
+
+    elif action_type == "terapia_regenerativa":
+        response["objective"] = f"Procedimento Regenerativo: {extra_info_raw}"
+        response["assessment"] = "Indicação de Terapia Regenerativa. O sucesso e a longevidade funcional do procedimento ortobiológico são proporcionais à qualidade do Terreno Biológico do paciente."
+        response["plan"] = f"1. Confirmar otimização de marcadores metabólicos antes da intervenção.\n2. Caso terreno esteja preparado, prosseguir com {extra_info_raw}.\n3. Caso haja meta-inflamação, adiar procedimento e focar na Otimização Metabólica."
             
     elif action_type == "sinais_vitais":
         response["objective"] = f"Sinais vitais: {extra_info}"
