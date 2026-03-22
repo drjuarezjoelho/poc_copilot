@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hospital Core - Profissional Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    
+    <!-- Cornerstone and Dependencies -->
+    <script src="https://unpkg.com/hammerjs@2.0.8/hammer.min.js"></script>
+    <script src="https://unpkg.com/cornerstone-core@2.6.1/dist/cornerstone.js"></script>
+    <script src="https://unpkg.com/cornerstone-math@0.1.9/dist/cornerstoneMath.min.js"></script>
+    <script src="https://unpkg.com/cornerstone-tools@6.0.8/dist/cornerstoneTools.js"></script>
+    <script src="https://unpkg.com/dicom-parser@1.8.13/dist/dicomParser.js"></script>
+    <script src="https://unpkg.com/cornerstone-wado-image-loader@4.1.5/dist/cornerstoneWADOImageLoader.bundle.min.js"></script>
+    
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body>
+    <div class="dashboard-wrapper">
+        <aside class="sidebar glass-panel">
+            <div class="brand">
+                <i data-lucide="hospital" class="icon-brand"></i>
+                <h2>HospitalCore</h2>
+            </div>
+            <nav class="nav-menu">
+                <a href="#" class="nav-item active"><i data-lucide="layout-dashboard"></i> Painel PEP</a>
+                <a href="#" class="nav-item"><i data-lucide="mic"></i> Ditação Inteligente</a>
+                <a href="#" class="nav-item"><i data-lucide="image"></i> PACS Central</a>
+            </nav>
+            <div class="user-profile">
+                <!-- Profile -->
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <header class="top-nav glass-panel">
+                <div class="search-bar">
+                    <i data-lucide="search"></i>
+                    <input type="text" placeholder="Buscar paciente...">
+                </div>
+            </header>
+
+            <div class="content-body">
+                <div class="header-section">
+                    <h1>Prontuário & Copilot IA & DICOM</h1>
+                    <p class="subtitle">Selecione um paciente para obter análise da IA, transcrever anamneses e ver imagens.</p>
+                </div>
+                
+                <div class="layout-grid">
+                    <!-- Column 1: Patient Select -->
+                    <div class="card glass-panel patient-selector">
+                        <h3>Agenda e Fila de Atendimento</h3>
+                        <div class="patient-list">
+                            <button class="patient-card" onclick="fetchData('1')">
+                                <div class="patient-time">
+                                    <span class="time">08:30</span>
+                                    <span class="status badge-waiting">Aguardando</span>
+                                </div>
+                                <div class="patient-avatar">JS</div>
+                                <div class="patient-details">
+                                    <span class="patient-name">João Silva</span>
+                                    <span class="patient-meta">65 anos • Unimed</span>
+                                    <span class="patient-type"><i data-lucide="refresh-cw" class="icon-sm"></i> Revisão (Pós-Alta)</span>
+                                </div>
+                            </button>
+
+                            <button class="patient-card" onclick="fetchData('2')">
+                                <div class="patient-time">
+                                    <span class="time">09:00</span>
+                                    <span class="status badge-arrived">Recepção</span>
+                                </div>
+                                <div class="patient-avatar">MO</div>
+                                <div class="patient-details">
+                                    <span class="patient-name">Maria Oliveira</span>
+                                    <span class="patient-meta">42 anos • Bradesco Saúde</span>
+                                    <span class="patient-type"><i data-lucide="user-plus" class="icon-sm"></i> Primeira Consulta</span>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Column 2: AI Copilot & Voice -->
+                    <div class="middle-column" style="display:flex; flex-direction:column; gap:1.5rem;">
+                        <div class="card glass-panel copilot-panel">
+                            <div class="copilot-header">
+                                <i data-lucide="sparkles" class="ai-icon"></i>
+                                <h3>Clinical Copilot</h3>
+                            </div>
+                            <div id="loading-state" class="state-container hidden">
+                                <div class="spinner"></div><p>Analisando...</p>
+                            </div>
+                            <div id="empty-state" class="state-container">
+                                <i data-lucide="bot" class="large-icon"></i><p>Selecione um paciente.</p>
+                            </div>
+                            <div id="results-state" class="results-container hidden">
+                                <div id="alerts-container" class="alerts-wrapper"></div>
+                                <div class="summary-section">
+                                    <h4>Resumo Clínico</h4>
+                                    <p id="res-summary"></p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="card glass-panel voice-panel hidden" id="voice-container">
+                            <div class="copilot-header">
+                                <i data-lucide="mic" class="ai-icon"></i>
+                                <h3>Evolução via Voz (SOAP)</h3>
+                            </div>
+                            <p style="color: #8b949e; font-size:0.85rem; margin-bottom: 1rem;">
+                                Fale algo no seu microfone (ex: "Paciente chegou com muita febre e dor no corpo"). A IA irá transformar sua fala livre numa anotação SOAP técnica.
+                            </p>
+                            
+                            <div class="action-buttons" style="margin-bottom: 1.5rem">
+                                <button class="btn btn-primary" id="btn-dictate" onclick="startDictation()">
+                                    <i data-lucide="mic"></i> Iniciar Escuta
+                                </button>
+                                <div id="recording-status" class="hidden" style="display:flex; align-items:center; gap:15px">
+                                    <span style="color: #ef4444; font-weight: bold; display:flex; align-items:center; gap:5px;">
+                                        <div class="spinner" style="width:20px;height:20px;margin:0; border-top-color:#ef4444;"></div> Ouvindo...
+                                    </span>
+                                    <button class="btn btn-secondary" onclick="stopDictation()" style="border-color:#ef4444; color:#ef4444; padding:0.4rem 1rem;">
+                                        <i data-lucide="square" style="width:14px; height:14px; fill:currentColor"></i> Parar e Analisar
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="interim-text" class="hidden" style="margin-bottom: 1rem; font-style: italic; color: var(--text-muted); font-size: 0.9rem; min-height: 24px; padding: 0.5rem; background: rgba(0,0,0,0.2); border-radius: 6px;"></div>
+                            
+                            <div id="nlp-results" class="results-container hidden" style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
+                                <div class="summary-section" style="padding:1rem">
+                                    <h4 style="color:#6ee7b7">S (Subjetivo)</h4><p id="nlp-s"></p>
+                                </div>
+                                <div class="summary-section" style="padding:1rem">
+                                    <h4 style="color:#93c5fd">O (Objetivo)</h4><p id="nlp-o"></p>
+                                </div>
+                                <div class="summary-section" style="padding:1rem">
+                                    <h4 style="color:#fcd34d">A (Avaliação)</h4><p id="nlp-a"></p>
+                                </div>
+                                <div class="summary-section" style="padding:1rem">
+                                    <h4 style="color:#c4b5fd">P (Plano)</h4><pre style="color:#c9d1d9; font-family:inherit; white-space:pre-wrap;" id="nlp-p"></pre>
+                                </div>
+                            </div>
+                                
+                            <!-- Diagnostic Conduction UI -->
+                                <div class="diagnostic-actions" id="diagnostic-actions" style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
+                                    <h4 style="color: var(--text-main); margin-bottom: 1rem;">Condução Diagnóstica (Alimentar IA)</h4>
+                                    <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 1rem;">O modelo não prescreverá sem parâmetros objetivos do seu exame clínico.</p>
+                                    <div style="display:flex; gap: 0.5rem; flex-wrap: wrap;">
+                                        <button class="btn btn-secondary" onclick="openDiagnosticPrompt('exame_fisico', 'Descreva o Exame Físico (Ex: Dor à palpação, pulmões limpos...)')">
+                                            <i data-lucide="activity"></i> Exame Físico
+                                        </button>
+                                        <button class="btn btn-secondary" onclick="openDiagnosticPrompt('sinais_vitais', 'Insira Sinais Vitais (PA, Temp, FC, SAT)')">
+                                            <i data-lucide="thermometer"></i> Sinais Vitais
+                                        </button>
+                                        <button class="btn btn-secondary" onclick="openDiagnosticPrompt('laboratorio', 'Justifique o pedido de exame/laboratório')">
+                                            <i data-lucide="microscope"></i> Pedir Exames
+                                        </button>
+                                    </div>
+                                    
+                                    <div id="diagnostic-input-container" class="hidden" style="margin-top: 1rem; background: rgba(0,0,0,0.3); padding:1rem; border-radius:8px;">
+                                        <input type="hidden" id="diag-action-type">
+                                        <textarea id="diag-extra-info" rows="3" style="width: 100%; border-radius: 6px; padding: 0.5rem; background: transparent; border: 1px solid var(--panel-border); color: #fff; font-family: inherit;" placeholder="Digite aqui..."></textarea>
+                                        <div style="margin-top: 0.75rem; display: flex; gap: 0.5rem;">
+                                            <button class="btn btn-primary" onclick="submitDiagnostic()"><i data-lucide="save"></i> Inserir no Prontuário</button>
+                                            <button class="btn btn-secondary" onclick="closeDiagnosticPrompt()">Cancelar</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <!-- CPOE Actions -->
+                                <div class="cpoe-actions" id="cpoe-actions" style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
+                                    <h4 style="color: var(--text-main); margin-bottom: 1rem;">Decisão Clínica e CPOE</h4>
+                                    <div style="display:flex; gap: 0.5rem; flex-wrap: wrap;">
+                                        <button class="btn btn-primary" onclick="openCpoeModal('prescricao')" style="background-color: #059669; border:none;">
+                                            <i data-lucide="pill"></i> Prescrição Médica
+                                        </button>
+                                        <button class="btn btn-primary" onclick="openCpoeModal('internacao')" style="background-color: #2563eb; border:none;">
+                                            <i data-lucide="bed-double"></i> Solicitar Internação
+                                        </button>
+                                        <button class="btn btn-primary" onclick="openCpoeModal('atestado')" style="background-color: #d97706; border:none;">
+                                            <i data-lucide="file-text"></i> Gerar Atestado
+                                        </button>
+                                    </div>
+                                </div>
+
+                        </div>
+                    </div>
+
+                    <!-- Column 3: DICOM Viewer -->
+                    <div class="card glass-panel dicom-panel hidden" id="dicom-container">
+                        <div class="copilot-header">
+                            <i data-lucide="scan" class="ai-icon"></i>
+                            <h3>Visualizador PACS</h3>
+                        </div>
+                        <div class="dicom-viewport-container">
+                            <div id="dicomImage" style="width:100%; height:400px; background-color: #000; border-radius: 8px; overflow: hidden"></div>
+                        </div>
+                        <div class="action-buttons-dicom" style="display:flex; gap:0.5rem; margin-top: 1rem; flex-wrap:wrap;">
+                            <button class="btn btn-secondary" onclick="activateTool('Wwwc')">Contraste (W/L)</button>
+                            <button class="btn btn-secondary" onclick="activateTool('Pan')"><i data-lucide="move"></i> Pan</button>
+                            <button class="btn btn-secondary" onclick="activateTool('Zoom')"><i data-lucide="zoom-in"></i> Zoom</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+    
+    <!-- CPOE MODAL -->
+    <div id="cpoe-modal" class="modal-overlay hidden">
+        <div class="modal-content glass-panel" style="width: 700px; max-width: 90vw;">
+            <div class="modal-header">
+                <h3 id="cpoe-modal-title">Nova Prescrição</h3>
+                <button onclick="closeCpoeModal()" class="btn-close"><i data-lucide="x"></i></button>
+            </div>
+            
+            <div class="modal-body" id="cpoe-editor-area">
+                <textarea id="cpoe-text" rows="8" style="width: 100%; border-radius: 6px; padding: 0.5rem; background: rgba(0,0,0,0.3); border: 1px solid var(--panel-border); color: #fff; font-family: inherit; margin-bottom: 1rem;" placeholder="Digite os itens da prescrição..."></textarea>
+                
+                <div class="signature-section" style="background: rgba(16, 185, 129, 0.1); padding: 1.5rem; border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.2);">
+                    <h4 style="margin-bottom: 1rem; color: #34d399; display: flex; align-items: center; gap: 0.5rem;"><i data-lucide="shield-check"></i> Assinatura Digital Cloud (ICP-Brasil)</h4>
+                    
+                    <div style="display:flex; gap: 1rem; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap;">
+                        <select id="cert-provider" class="custom-select" style="flex:1;">
+                            <option value="birdid">BirdID (Soluti)</option>
+                            <option value="vidaas">VidaaS (Valid)</option>
+                            <option value="neoid">NeoID (Serpro)</option>
+                            <option value="safeid">SafeID</option>
+                        </select>
+                        <button class="btn btn-primary" id="btn-request-sign" style="background-color: #059669; border:none;" onclick="requestSignature()">
+                            <i data-lucide="smartphone"></i> Solicitar PUSH no App
+                        </button>
+                    </div>
+                    
+                    <div id="signature-status-container" class="hidden" style="margin-top: 1rem; padding: 0.5rem; background: rgba(0,0,0,0.2); border-radius: 6px;">
+                        <div id="sign-step-1" style="display: flex; align-items: center; gap: 0.5rem; color: #fbbf24; font-weight:500;">
+                            <div class="spinner" style="width: 16px; height: 16px; border-width: 2px; border-top-color: #fbbf24; margin:0"></div>
+                            Aguardando autorização no seu celular...
+                        </div>
+                        <div id="sign-step-2" class="hidden" style="display: flex; flex-direction:column; gap: 0.25rem; color: #34d399; margin-top: 0.5rem; font-weight:500;">
+                            <div style="display:flex; align-items:center; gap:0.5rem;"><i data-lucide="check-circle"></i> Documento Assinado com Sucesso!</div>
+                            <span id="tx-hash" style="font-size: 0.75rem; color: #9ca3af; font-family: monospace;"></span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="modal-footer" style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 0.5rem;">
+                <button class="btn btn-secondary" onclick="closeCpoeModal()">Cancelar Documento</button>
+                <button class="btn btn-primary" id="btn-save-doc" disabled onclick="saveDocument()"><i data-lucide="file-check"></i> Gerar PDF e Salvar</button>
+            </div>
+        </div>
+    </div>
+    <script src="app.js"></script>
+    <script>lucide.createIcons();</script>
+</body>
+</html>
