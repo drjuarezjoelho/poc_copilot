@@ -1,0 +1,50 @@
+# HospitalCore — PoC Orquestração Docker
+# Inicie com: docker-compose up --build
+
+version: '3.8'
+
+services:
+  # BFF Gateway, Auth & Frontend Static Hosting
+  api_gw:
+    build:
+      context: ./api_gw
+    container_name: hc_api_gw
+    ports:
+      - "3000:3000"
+    environment:
+      - COPILOT_SVC_URL=http://clin_copilot_svc:8000/api/copilot
+      - JWT_SECRET=hospitalcore-poc-secret-2026
+      - PORT=3000
+    volumes:
+      - ./api_gw/public/exams:/app/public/exams # Persistência local de exames
+    depends_on:
+      - clin_copilot_svc
+    networks:
+      - hospital_net
+
+  # PEP Service (Mock Patient Database)
+  pep_svc:
+    build:
+      context: ./pep_svc
+    container_name: hc_pep_svc
+    ports:
+      - "3001:3001"
+    networks:
+      - hospital_net
+
+  # Clinical Copilot Service (AI Logic)
+  clin_copilot_svc:
+    build:
+      context: ./clin_copilot_svc
+    container_name: hc_copilot_svc
+    environment:
+      - PEP_SERVICE_URL=http://pep_svc:3001/api/patients/{id}/context
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-mock-key}
+    depends_on:
+      - pep_svc
+    networks:
+      - hospital_net
+
+networks:
+  hospital_net:
+    driver: bridge

@@ -1,19 +1,196 @@
+// ═══════════════════════════════════════════════════════
+// AUTH GUARD — Redirect to login if no valid token
+// ═══════════════════════════════════════════════════════
+const HC_TOKEN_KEY = 'hc_token';
+const HC_USER_KEY = 'hc_user';
+
+function getToken() {
+    return localStorage.getItem(HC_TOKEN_KEY);
+}
+
+function getUser() {
+    try {
+        return JSON.parse(localStorage.getItem(HC_USER_KEY));
+    } catch { return null; }
+}
+
+function authHeaders() {
+    return {
+        'Authorization': 'Bearer ' + getToken(),
+        'Content-Type': 'application/json'
+    };
+}
+
+function authHeadersRaw() {
+    return { 'Authorization': 'Bearer ' + getToken() };
+}
+
+function logout() {
+    localStorage.removeItem(HC_TOKEN_KEY);
+    localStorage.removeItem(HC_USER_KEY);
+    window.location.href = 'login.html';
+}
+
+// ─── Sidebar Navigation & Section Handling ───────────
+function navigateToSection(sectionId) {
+    const section = document.getElementById(sectionId);
+    if (!section) return;
+
+    // Remove hidden class if navigating to it
+    section.classList.remove('hidden');
+
+    // Smooth scroll to section
+    section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    // Update active state in sidebar
+    const navItems = document.querySelectorAll('.nav-item');
+    navItems.forEach(item => item.classList.remove('active'));
+    
+    // Find the nav item that corresponds to this section
+    const sectionToNav = {
+        'pep-panel': 'nav-pep',
+        'voice-container': 'nav-voice',
+        'dicom-container': 'nav-pacs',
+        'upload-container': 'nav-upload'
+    };
+    const navId = sectionToNav[sectionId];
+    if (navId) {
+        document.getElementById(navId).classList.add('active');
+    }
+
+    // Special check: if no patient selected, show a hint
+    if (!currentPatientId && sectionId !== 'pep-panel') {
+        processSelectPatientReminder(sectionId);
+    }
+}
+
+function processSelectPatientReminder(sectionId) {
+    const hints = {
+        'voice-container': 'Selecione um paciente para iniciar a ditação SOAP via Voz.',
+        'dicom-container': 'Selecione um paciente para carregar as imagens DICOM do PACS.',
+        'upload-container': 'Selecione um paciente para realizar o upload de exames.'
+    };
+    const msg = hints[sectionId];
+    if (msg) {
+        // Optional: you could show a toast instead of an alert
+        console.log(`[UI] ${msg}`);
+    }
+}
+
+// Auth guard: run on page load
+(async function checkAuth() {
+    const token = getToken();
+    if (!token) {
+        window.location.href = 'login.html';
+        return;
+    }
+
+    try {
+        const res = await fetch('http://localhost:3000/api/auth/verify', {
+            headers: { 'Authorization': 'Bearer ' + token }
+        });
+        const data = await res.json();
+        if (!data.valid) {
+            logout();
+            return;
+        }
+        // Populate user profile in sidebar
+        populateUserProfile(data.user);
+    } catch (err) {
+        console.error('Auth check failed:', err);
+        logout();
+    }
+})();
+
+function populateUserProfile(user) {
+    if (!user) return;
+    const avatarEl = document.getElementById('user-avatar');
+    const nameEl = document.getElementById('user-name');
+    const roleEl = document.getElementById('user-role');
+    const sessionRoleEl = document.getElementById('session-role-text');
+
+    if (avatarEl) avatarEl.textContent = user.avatar || '--';
+    if (nameEl) nameEl.textContent = user.name || 'Usuário';
+
+    const roleLabels = {
+        'medico': 'Médico',
+        'enfermeiro': 'Enfermagem',
+        'farmaceutico': 'Farmácia',
+        'admin': 'Administrador',
+        'recepcionista': 'Recepção'
+    };
+    if (roleEl) roleEl.textContent = roleLabels[user.role] || user.role;
+    if (sessionRoleEl) sessionRoleEl.textContent = `JWT • ${roleLabels[user.role] || user.role}`;
+}
+
+// ═══════════════════════════════════════════════════════
+// GATEWAY URL
+// ═══════════════════════════════════════════════════════
 const API_GATEWAY_URL = 'http://localhost:3000/api/gateway/copilot/summarize';
 
-// Initialize Cornerstone frameworks
+// ═══════════════════════════════════════════════════════
+// CORNERSTONE (DICOM) INIT
+// ═══════════════════════════════════════════════════════
 cornerstoneWADOImageLoader.external.cornerstone = cornerstone;
 cornerstoneWADOImageLoader.external.dicomParser = dicomParser;
 cornerstoneTools.external.cornerstone = cornerstone;
 cornerstoneTools.external.cornerstoneMath = cornerstoneMath;
 cornerstoneTools.external.Hammer = Hammer;
-// Register the cornerstoneWADOImageLoader in cornerstone
-cornerstoneWADOImageLoader.configure({
+cornerstoneWADOImageLoader.configure({ 
     beforeSend: function(xhr) {
-    }
+        const token = getToken();
+        if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    } 
 });
 cornerstoneTools.init();
 
+// Register tools globally once
+const WwwcTool = cornerstoneTools.WwwcTool;
+const PanTool = cornerstoneTools.PanTool;
+const ZoomTool = cornerstoneTools.ZoomTool;
+const ZoomMouseWheelTool = cornerstoneTools.ZoomMouseWheelTool;
+cornerstoneTools.addTool(WwwcTool);
+cornerstoneTools.addTool(PanTool);
+cornerstoneTools.addTool(ZoomTool);
+cornerstoneTools.addTool(ZoomMouseWheelTool);
+
+// ═══════════════════════════════════════════════════════
+// GLOBAL STATE
+// ═══════════════════════════════════════════════════════
+let currentPatientId = null;
+
+// ═══════════════════════════════════════════════════════
+// COPILOT: Fetch patient data
+// ═══════════════════════════════════════════════════════
+const PATIENT_MOCK_DATA = {
+    '1': { name: 'João Silva', age: '65 anos', agreement: 'Unimed', status: 'Aguardando', photo: 'assets/patient_1.png' },
+    '2': { name: 'Maria Oliveira', age: '42 anos', agreement: 'Bradesco Saúde', status: 'Recepção', photo: 'assets/patient_2.png' }
+};
+
+function renderActivePatientHeader(patientId) {
+    const card = document.getElementById('active-patient-card');
+    const data = PATIENT_MOCK_DATA[patientId];
+    
+    if (!data) {
+        card.classList.add('hidden');
+        return;
+    }
+
+    document.getElementById('active-patient-name').textContent = data.name;
+    document.getElementById('active-patient-id').textContent = `#PAT-${patientId.padStart(4, '0')}`;
+    document.getElementById('active-patient-age').textContent = data.age;
+    document.getElementById('active-patient-agreement').textContent = data.agreement;
+    document.getElementById('active-patient-status').textContent = data.status;
+    document.getElementById('active-patient-photo').src = data.photo;
+    document.getElementById('active-patient-photo').alt = data.name;
+
+    card.classList.remove('hidden');
+    lucide.createIcons();
+}
+
 async function fetchData(patientId) {
+    currentPatientId = patientId;
+
     const emptyState = document.getElementById('empty-state');
     const loadingState = document.getElementById('loading-state');
     const resultsState = document.getElementById('results-state');
@@ -22,23 +199,38 @@ async function fetchData(patientId) {
     resultsState.classList.add('hidden');
     loadingState.classList.remove('hidden');
 
-    try {
-        const response = await fetch(`${API_GATEWAY_URL}/${patientId}`);
-        const data = await response.json();
+    // Show voice and upload panels
+    document.getElementById('voice-container').classList.remove('hidden');
+    document.getElementById('upload-container').classList.remove('hidden');
+    document.getElementById('nlp-results').classList.add('hidden');
 
+    try {
+        const response = await fetch(`${API_GATEWAY_URL}/${patientId}`, {
+            headers: authHeadersRaw()
+        });
+
+        if (response.status === 401 || response.status === 403) {
+            alert('Sessão expirada. Faça login novamente.');
+            logout();
+            return;
+        }
+
+        const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Erro ao carregar dados da IA');
 
         renderResults(data);
+        renderActivePatientHeader(patientId);
         
         loadingState.classList.add('hidden');
         resultsState.classList.remove('hidden');
-        
-        // Load DICOM for patient
+
         loadDicomImage(patientId);
+        loadPatientExams(patientId);
     } catch (error) {
         alert(error.message);
         loadingState.classList.add('hidden');
         emptyState.classList.remove('hidden');
+        document.getElementById('active-patient-card').classList.add('hidden');
     }
 }
 
@@ -53,44 +245,28 @@ function renderResults(data) {
             alertsContainer.appendChild(div);
         });
     }
-
     document.getElementById('res-summary').innerHTML = data.clinical_summary.replace(/\n/g, '<br/>');
     lucide.createIcons();
 }
 
+// ═══════════════════════════════════════════════════════
+// DICOM VIEWER
+// ═══════════════════════════════════════════════════════
 function loadDicomImage(patientId) {
     const dicomContainer = document.getElementById('dicom-container');
     dicomContainer.classList.remove('hidden');
-    
+
     const element = document.getElementById('dicomImage');
-    
-    // Check if element is already enabled
     const enabledElements = cornerstone.getEnabledElements();
     const isEnabled = enabledElements.some(e => e.element === element);
-    
-    if (!isEnabled) {
-        cornerstone.enable(element);
-    }
+    if (!isEnabled) cornerstone.enable(element);
 
-    // Simulated DICOM serving over HTTP using our mocked PACS Gateway
     const imageId = 'wadouri:http://localhost:3000/pacs/dicom/study1_image1.dcm';
-    
+
     cornerstone.loadImage(imageId).then(function(image) {
         cornerstone.displayImage(element, image);
-        
-        // Config tools
-        const WwwcTool = cornerstoneTools.WwwcTool;
-        const PanTool = cornerstoneTools.PanTool;
-        const ZoomTool = cornerstoneTools.ZoomTool;
-        const ZoomMouseWheelTool = cornerstoneTools.ZoomMouseWheelTool;
-        
-        cornerstoneTools.addTool(WwwcTool);
-        cornerstoneTools.addTool(PanTool);
-        cornerstoneTools.addTool(ZoomTool);
-        cornerstoneTools.addTool(ZoomMouseWheelTool);
-        
-        cornerstoneTools.setToolActive('Wwwc', { mouseButtonMask: 1 }); // Left Click
-        cornerstoneTools.setToolActive('ZoomMouseWheel', { }); // Mouse Wheel
+        cornerstoneTools.setToolActive('Wwwc', { mouseButtonMask: 1 });
+        cornerstoneTools.setToolActive('ZoomMouseWheel', {});
     }).catch(function(err) {
         console.error("Error loading DICOM:", err);
     });
@@ -100,11 +276,14 @@ function activateTool(toolName) {
     cornerstoneTools.setToolActive(toolName, { mouseButtonMask: 1 });
 }
 
-// ==========================================
-// VOICE DICTATION & NLP STRUCTURING LOGIC
-// ==========================================
+// ═══════════════════════════════════════════════════════
+// VOICE DICTATION & NLP STRUCTURING
+// ═══════════════════════════════════════════════════════
 let recognition = null;
 let finalTranscript = '';
+let silenceTimer = null;
+const SILENCE_TIMEOUT_MS = 5000;
+let lastInterpretationText = '';
 
 if ('webkitSpeechRecognition' in window) {
     recognition = new webkitSpeechRecognition();
@@ -113,44 +292,74 @@ if ('webkitSpeechRecognition' in window) {
     recognition.lang = 'pt-BR';
 
     recognition.onstart = function() {
-        finalTranscript = ''; // Limpa antes de começar
+        finalTranscript = '';
+        lastInterpretationText = '';
         document.getElementById('recording-status').classList.remove('hidden');
         document.getElementById('btn-dictate').classList.add('hidden');
         document.getElementById('interim-text').classList.remove('hidden');
-        document.getElementById('interim-text').innerText = 'Pode falar, estou ouvindo... (Crie pausas à vontade)';
+        document.getElementById('interim-text').innerText = 'Pode falar, estou ouvindo...';
+        resetSilenceTimer();
         lucide.createIcons();
     };
 
     recognition.onresult = function(event) {
+        resetSilenceTimer();
         let interimTranscript = '';
         for (let i = event.resultIndex; i < event.results.length; ++i) {
             if (event.results[i].isFinal) {
                 finalTranscript += event.results[i][0].transcript + ' ';
+                // Optional: Debounced live interpretation here if desired
             } else {
                 interimTranscript += event.results[i][0].transcript;
             }
         }
-        // Exibe o texto em tempo real para o medico verificar
         document.getElementById('interim-text').innerText = finalTranscript + interimTranscript;
     };
 
     recognition.onerror = function(event) {
         console.error("Erro no microfone: ", event.error);
-        if(event.error !== 'no-speech') {
-            alert("Erro no microfone: " + event.error + ". Verifique as permissões.");
+        if (event.error !== 'no-speech') {
+            alert("Erro no microfone: " + event.error);
         }
-        resetDictationUI();
+        stopDictation();
     };
-    
+
     recognition.onend = function() {
-        // Redundância defensiva caso o browser encerre a escuta nativamente (limite de tempo)
-        resetDictationUI();
+        clearTimeout(silenceTimer);
+        document.getElementById('silence-timer').classList.add('hidden');
     };
+}
+
+function resetSilenceTimer() {
+    clearTimeout(silenceTimer);
+    const timerEl = document.getElementById('silence-timer');
+    const countdownEl = document.getElementById('silence-countdown');
+    
+    timerEl.classList.remove('hidden');
+    let secondsLeft = SILENCE_TIMEOUT_MS / 1000;
+    countdownEl.innerText = secondsLeft.toFixed(1);
+
+    const interval = setInterval(() => {
+        secondsLeft -= 0.1;
+        if (secondsLeft <= 0) {
+            clearInterval(interval);
+        } else {
+            countdownEl.innerText = Math.max(0, secondsLeft).toFixed(1);
+        }
+    }, 100);
+
+    silenceTimer = setTimeout(() => {
+        clearInterval(interval);
+        if (finalTranscript.trim().length > 0) {
+            console.log("[Voice] Silence timeout reached. Auto-stopping...");
+            stopDictation();
+        }
+    }, SILENCE_TIMEOUT_MS);
 }
 
 function startDictation() {
     if (!recognition) {
-        alert("Seu navegador não suporta o recurso de Voz Ativa (tente via Google Chrome).");
+        alert("Navegador sem suporte a voz.");
         return;
     }
     recognition.start();
@@ -159,13 +368,12 @@ function startDictation() {
 function stopDictation() {
     if (recognition) {
         recognition.stop();
-        document.getElementById('interim-text').innerText = "Analisando áudio com a Inteligência Artificial... Aguarde.";
+        document.getElementById('interim-text').innerText = "Processando ditação...";
         
         if (finalTranscript.trim().length > 0) {
             sendVoiceForStructuring(finalTranscript.trim());
         } else {
-            document.getElementById('interim-text').innerText = "Nenhuma voz foi captada antes da parada.";
-            setTimeout(resetDictationUI, 2000);
+            resetDictationUI();
         }
     }
 }
@@ -173,42 +381,69 @@ function stopDictation() {
 function resetDictationUI() {
     document.getElementById('recording-status').classList.add('hidden');
     document.getElementById('btn-dictate').classList.remove('hidden');
-    // Esconder a legenda temporária depois de 3 segundos
-    setTimeout(() => { document.getElementById('interim-text').classList.add('hidden'); }, 3000);
+    document.getElementById('interim-text').classList.add('hidden');
+    document.getElementById('silence-timer').classList.add('hidden');
 }
 
 async function sendVoiceForStructuring(text) {
+    if (text === lastInterpretationText) return;
+    lastInterpretationText = text;
+
     try {
         const response = await fetch('http://localhost:3000/api/gateway/voice-structure', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders(),
             body: JSON.stringify({ raw_text: text })
         });
         const data = await response.json();
-        
-        document.getElementById('nlp-results').classList.remove('hidden');
-        document.getElementById('nlp-s').textContent = data.structured.subjective;
-        document.getElementById('nlp-o').textContent = data.structured.objective;
-        document.getElementById('nlp-a').textContent = data.structured.assessment;
-        document.getElementById('nlp-p').textContent = data.structured.plan;
-        
+
+        const resultsEl = document.getElementById('nlp-results');
+        resultsEl.classList.remove('hidden');
+
+        const fields = { 's': 'subjective', 'o': 'objective', 'a': 'assessment', 'p': 'plan' };
+        for (const [id, key] of Object.entries(fields)) {
+            const el = document.getElementById(`nlp-${id}`);
+            el.value = data.structured[key];
+            autoShrinkHeight(el);
+        }
+
+        renderSuggestions(data.suggestions);
+        resetDictationUI();
         lucide.createIcons();
-    } catch(err) {
-        alert("Falha na IA de estruturação: " + err.message);
+    } catch (err) {
+        console.error("Struct error:", err);
     }
 }
 
-// Show voice panel on patient select
-const _oldFetch = fetchData;
-fetchData = async function(id) {
-    document.getElementById('voice-container').classList.remove('hidden');
-    document.getElementById('nlp-results').classList.add('hidden'); // reset old notes
-    await _oldFetch(id);
+function renderSuggestions(suggestions) {
+    const container = document.getElementById('nlp-suggestions-container');
+    const list = document.getElementById('nlp-suggestions-list');
+    
+    if (!suggestions || suggestions.length === 0) {
+        container.classList.add('hidden');
+        return;
+    }
+
+    list.innerHTML = '';
+    suggestions.forEach(s => {
+        const li = document.createElement('li');
+        li.style.fontSize = '0.8125rem';
+        li.style.marginBottom = '0.375rem';
+        li.style.color = 'var(--text-secondary)';
+        li.textContent = s;
+        list.appendChild(li);
+    });
+    container.classList.remove('hidden');
 }
 
-// ==========================================
+function autoShrinkHeight(element) {
+    element.style.height = 'auto';
+    element.style.height = element.scrollHeight + 'px';
+}
+
+// ═══════════════════════════════════════════════════════
 // DIAGNOSTIC CONDUCTION INTERACTION
-// ==========================================
+// ═══════════════════════════════════════════════════════
 function openDiagnosticPrompt(actionType, placeholder) {
     document.getElementById('diagnostic-input-container').classList.remove('hidden');
     document.getElementById('diag-action-type').value = actionType;
@@ -225,40 +460,43 @@ function closeDiagnosticPrompt() {
 async function submitDiagnostic() {
     const actionType = document.getElementById('diag-action-type').value;
     const extraInfo = document.getElementById('diag-extra-info').value;
-    
-    if(!extraInfo.trim()) return alert("Por favor, preencha a informação solicitada.");
-    
+
+    if (!extraInfo.trim()) return alert("Por favor, preencha a informação solicitada.");
+
     try {
         const response = await fetch('http://localhost:3000/api/gateway/evolve-plan', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders(),
             body: JSON.stringify({ action_type: actionType, extra_info: extraInfo })
         });
+
+        if (response.status === 401 || response.status === 403) {
+            alert(response.status === 403 ? 'Apenas médicos podem evoluir o plano.' : 'Sessão expirada.');
+            if (response.status === 401) logout();
+            return;
+        }
+
         const data = await response.json();
-        
         const evo = data.evolution;
-        
-        // Update Objective
+
         const oldO = document.getElementById('nlp-o').innerText;
         document.getElementById('nlp-o').innerText = oldO + "\n\n" + evo.objective;
-        
-        // Evolve Assessment & Plan safely based on the info
         document.getElementById('nlp-a').innerText = evo.assessment;
         document.getElementById('nlp-p').innerText = evo.plan;
-        
+
         closeDiagnosticPrompt();
         lucide.createIcons();
-    } catch(err) {
+    } catch (err) {
         alert("Falha na atualização do diagnóstico: " + err.message);
     }
 }
 
-// ==========================================
+// ═══════════════════════════════════════════════════════
 // CPOE & DIGITAL SIGNATURE
-// ==========================================
+// ═══════════════════════════════════════════════════════
 function openCpoeModal(docType) {
     document.getElementById('cpoe-modal').classList.remove('hidden');
-    
+
     const titles = {
         'prescricao': 'Nova Prescrição Médica',
         'internacao': 'Solicitação de Internação',
@@ -269,13 +507,12 @@ function openCpoeModal(docType) {
         'internacao': 'Justificativa clínica para internamento:\n\nHipótese principal:\nSetor de destino (Enfermaria/UTI):',
         'atestado': 'Atesto para os devidos fins que o(a) paciente...'
     };
-    
+
     document.getElementById('cpoe-modal-title').innerText = titles[docType] || 'Novo Documento';
     const txt = document.getElementById('cpoe-text');
     txt.placeholder = placeholders[docType] || 'Digite o conteúdo...';
     txt.value = '';
-    
-    // Reset signature statuses
+
     document.getElementById('signature-status-container').classList.add('hidden');
     document.getElementById('sign-step-1').classList.remove('hidden');
     document.getElementById('sign-step-2').classList.add('hidden');
@@ -290,31 +527,37 @@ function closeCpoeModal() {
 
 async function requestSignature() {
     const text = document.getElementById('cpoe-text').value;
-    if(!text.trim()) return alert('Atenção: O documento não pode estar vazio para ser assinado.');
-    
+    if (!text.trim()) return alert('Atenção: O documento não pode estar vazio para ser assinado.');
+
     const provider = document.getElementById('cert-provider').value;
-    
+
     document.getElementById('btn-request-sign').disabled = true;
-    document.getElementById('cpoe-text').disabled = true; // Block edits
+    document.getElementById('cpoe-text').disabled = true;
     document.getElementById('signature-status-container').classList.remove('hidden');
-    
-    // Simulate API call to authenticators (BirdID/VidaaS)
+
     try {
         const response = await fetch('http://localhost:3000/api/gateway/sign-document', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders(),
             body: JSON.stringify({ provider, documentContent: text })
         });
+
+        if (response.status === 401 || response.status === 403) {
+            alert(response.status === 403 ? 'Apenas médicos podem assinar documentos.' : 'Sessão expirada.');
+            if (response.status === 401) logout();
+            return;
+        }
+
         const data = await response.json();
-        
-        if(data.success) {
+
+        if (data.success) {
             document.getElementById('sign-step-1').classList.add('hidden');
             document.getElementById('sign-step-2').classList.remove('hidden');
-            document.getElementById('btn-save-doc').disabled = false; // Enable saving
-            document.getElementById('tx-hash').innerText = `TxHash: ${data.tx_hash}`;
+            document.getElementById('btn-save-doc').disabled = false;
+            document.getElementById('tx-hash').innerText = `TxHash: ${data.tx_hash} | Assinado por: ${data.signer}`;
             lucide.createIcons();
         }
-    } catch(err) {
+    } catch (err) {
         alert("Falha na comunicação com certificadora nuvem (VidaaS/BirdID): " + err.message);
         document.getElementById('signature-status-container').classList.add('hidden');
         document.getElementById('btn-request-sign').disabled = false;
@@ -325,4 +568,153 @@ async function requestSignature() {
 function saveDocument() {
     alert("✓ Documento Eletrônico Assinado com Sucesso!\n\nEle foi encapsulado em PDF e salvo no Prontuário do Paciente (Repositório Central) utilizando os padrões FHIR/HL7.");
     closeCpoeModal();
+}
+
+// ═══════════════════════════════════════════════════════
+// EXAM UPLOAD (Photo → PDF)
+// ═══════════════════════════════════════════════════════
+let selectedPhotos = [];
+
+function handlePhotoSelect(files) {
+    console.log(`[UI] Photos selected: ${files ? files.length : 0}`);
+    if (!files || files.length === 0) return;
+
+    selectedPhotos = Array.from(files);
+
+    const grid = document.getElementById('photo-preview-grid');
+    grid.innerHTML = '';
+    grid.classList.remove('hidden');
+
+    selectedPhotos.forEach((file, idx) => {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const thumb = document.createElement('div');
+            thumb.className = 'photo-thumb';
+            thumb.innerHTML = `
+                <img src="${e.target.result}" alt="Foto ${idx + 1}">
+                <span class="thumb-label">Foto ${idx + 1}</span>
+            `;
+            grid.appendChild(thumb);
+        };
+        reader.readAsDataURL(file);
+    });
+
+    document.getElementById('btn-upload-exam').disabled = false;
+    document.getElementById('btn-clear-photos').style.display = 'flex';
+}
+
+function clearPhotoSelection() {
+    selectedPhotos = [];
+    document.getElementById('photo-preview-grid').innerHTML = '';
+    document.getElementById('photo-preview-grid').classList.add('hidden');
+    document.getElementById('photo-input').value = '';
+    document.getElementById('btn-upload-exam').disabled = true;
+    document.getElementById('btn-clear-photos').style.display = 'none';
+    document.getElementById('upload-status').classList.add('hidden');
+}
+
+async function uploadExamPhotos() {
+    if (!currentPatientId) return alert('Selecione um paciente primeiro.');
+    if (selectedPhotos.length === 0) return alert('Selecione ao menos uma foto.');
+
+    const examType = document.getElementById('exam-type-select').value;
+    if (!examType) return alert('Selecione o tipo de exame.');
+
+    const statusDiv = document.getElementById('upload-status');
+    const uploadBtn = document.getElementById('btn-upload-exam');
+
+    uploadBtn.disabled = true;
+    uploadBtn.innerHTML = '<div class="spinner" style="width:18px;height:18px;margin:0;border-width:2px;border-top-color:#fff;"></div> Processando...';
+
+    statusDiv.classList.remove('hidden');
+    statusDiv.style.background = 'rgba(59, 130, 246, 0.1)';
+    statusDiv.style.border = '1px solid rgba(59, 130, 246, 0.2)';
+    statusDiv.style.color = '#93c5fd';
+    statusDiv.innerHTML = '<div style="display:flex;align-items:center;gap:0.5rem;"><div class="spinner" style="width:16px;height:16px;margin:0;border-width:2px;border-top-color:#93c5fd;"></div> Enviando fotos e gerando PDF...</div>';
+
+    const formData = new FormData();
+    formData.append('patientId', currentPatientId);
+    formData.append('examType', examType);
+    selectedPhotos.forEach(f => formData.append('photos', f));
+
+    try {
+        const response = await fetch('http://localhost:3000/api/gateway/exams/upload', {
+            method: 'POST',
+            headers: authHeadersRaw(),
+            body: formData
+        });
+
+        if (response.status === 401 || response.status === 403) {
+            alert('Sessão expirada ou sem permissão.');
+            if (response.status === 401) logout();
+            return;
+        }
+
+        const data = await response.json();
+
+        if (data.success) {
+            statusDiv.style.background = 'rgba(16, 185, 129, 0.1)';
+            statusDiv.style.border = '1px solid rgba(16, 185, 129, 0.2)';
+            statusDiv.style.color = '#6ee7b7';
+            statusDiv.innerHTML = `<div style="display:flex;align-items:center;gap:0.5rem;"><i data-lucide="check-circle" style="width:16px;height:16px;"></i> PDF gerado com sucesso! ${data.pdf.pages} página(s) • ${(data.pdf.size / 1024).toFixed(1)} KB</div>`;
+            lucide.createIcons();
+
+            clearPhotoSelection();
+            loadPatientExams(currentPatientId);
+        } else {
+            throw new Error(data.error || 'Erro desconhecido');
+        }
+    } catch (err) {
+        statusDiv.style.background = 'rgba(239, 68, 68, 0.1)';
+        statusDiv.style.border = '1px solid rgba(239, 68, 68, 0.2)';
+        statusDiv.style.color = '#ef4444';
+        statusDiv.innerHTML = `Erro: ${err.message}`;
+    } finally {
+        uploadBtn.disabled = false;
+        uploadBtn.innerHTML = '<i data-lucide="file-up"></i> Enviar e Gerar PDF';
+        lucide.createIcons();
+    }
+}
+
+async function loadPatientExams(patientId) {
+    const examList = document.getElementById('exam-list');
+    examList.innerHTML = '<div style="display:flex;align-items:center;gap:0.5rem;color:var(--text-muted);"><div class="spinner" style="width:16px;height:16px;margin:0;border-width:2px;"></div> Carregando...</div>';
+
+    try {
+        const response = await fetch(`http://localhost:3000/api/gateway/exams/${patientId}`, {
+            headers: authHeadersRaw()
+        });
+        const data = await response.json();
+
+        if (!data.exams || data.exams.length === 0) {
+            examList.innerHTML = '<p style="color: var(--text-muted); font-size: 0.85rem;">Nenhum exame armazenado para este paciente.</p>';
+            return;
+        }
+
+        examList.innerHTML = '';
+        data.exams.forEach(exam => {
+            const date = new Date(exam.uploadedAt);
+            const dateStr = date.toLocaleDateString('pt-BR') + ' ' + date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+            const sizeKB = (exam.size / 1024).toFixed(1);
+
+            const card = document.createElement('div');
+            card.className = 'exam-card';
+            card.innerHTML = `
+                <div class="exam-card-icon">
+                    <i data-lucide="file-text" style="width:24px; height:24px; color: #ef4444;"></i>
+                </div>
+                <div class="exam-card-info">
+                    <span class="exam-card-title">${exam.examType}</span>
+                    <span class="exam-card-meta">${dateStr} • ${sizeKB} KB</span>
+                </div>
+                <a href="http://localhost:3000${exam.url}" target="_blank" class="btn btn-secondary" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
+                    <i data-lucide="external-link" style="width:14px;height:14px;"></i> Abrir PDF
+                </a>
+            `;
+            examList.appendChild(card);
+        });
+        lucide.createIcons();
+    } catch (err) {
+        examList.innerHTML = '<p style="color: var(--danger); font-size: 0.85rem;">Erro ao carregar exames.</p>';
+    }
 }

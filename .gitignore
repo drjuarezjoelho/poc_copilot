@@ -44,3 +44,5 @@ Thumbs.db
 # Project specific exclusions
 data/
 *.sqlite3
+api_gw/public/exams/
+api_gw/public/dicom/
