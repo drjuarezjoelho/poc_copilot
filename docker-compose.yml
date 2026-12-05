@@ -1,5 +1,6 @@
 # HospitalCore — PoC Orquestração Docker
 # Inicie com: docker-compose up --build
+# IMPORTANTE: defina JWT_SECRET no .env (32+ caracteres). Ex.: openssl rand -hex 32
 
 version: '3.8'
 
@@ -13,7 +14,10 @@ services:
       - "3000:3000"
     environment:
       - COPILOT_SVC_URL=http://clin_copilot_svc:8000/api/copilot
-      - JWT_SECRET=hospitalcore-poc-secret-2026
+      - JWT_SECRET=${JWT_SECRET:?Defina JWT_SECRET no .env (32+ caracteres)}
+      - CORS_ORIGIN=${CORS_ORIGIN:-}
+      - ALLOW_DEMO_USERS=${ALLOW_DEMO_USERS:-true}
+      - NODE_ENV=${NODE_ENV:-development}
       - PORT=3000
     volumes:
       - ./api_gw/public/exams:/app/public/exams # Persistência local de exames
@@ -22,17 +26,15 @@ services:
     networks:
       - hospital_net
 
-  # PEP Service (Mock Patient Database)
+  # PEP Service (Mock Patient Database — NÃO exposto publicamente)
   pep_svc:
     build:
       context: ./pep_svc
     container_name: hc_pep_svc
-    ports:
-      - "3001:3001"
     networks:
       - hospital_net
 
-  # Clinical Copilot Service (AI Logic)
+  # Clinical Copilot Service (AI Logic — NÃO exposto publicamente)
   clin_copilot_svc:
     build:
       context: ./clin_copilot_svc
@@ -40,6 +42,7 @@ services:
     environment:
       - PEP_SERVICE_URL=http://pep_svc:3001/api/patients/{id}/context
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-mock-key}
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-claude-3-5-haiku-latest}
     depends_on:
       - pep_svc
     networks:

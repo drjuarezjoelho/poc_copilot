@@ -335,6 +335,7 @@
                         <td><span class="role-col">Admin</span></td>
                     </tr>
                 </table>
+                <p style="margin-top:0.75rem;font-size:0.6875rem;color:#b45309;">Apenas demonstração/dev. Em produção, defina ALLOW_DEMO_USERS=false e use credenciais reais.</p>
             </div>
         </div>
     </div>
@@ -342,12 +343,8 @@
     <script>
         lucide.createIcons();
 
-        // Se já logado, redirecionar para o dashboard
-        const existingToken = localStorage.getItem('hc_token');
-        if (existingToken) {
-            fetch('http://localhost:3000/api/auth/verify', {
-                headers: { 'Authorization': 'Bearer ' + existingToken }
-            })
+        // Se já logado (cookie HttpOnly válido), redirecionar para o dashboard
+        fetch('http://localhost:3000/api/auth/verify', { credentials: 'include' })
             .then(r => r.json())
             .then(data => {
                 if (data.valid) {
@@ -355,7 +352,6 @@
                 }
             })
             .catch(() => {});
-        }
 
         async function handleLogin(event) {
             event.preventDefault();
@@ -376,6 +372,7 @@
                 const response = await fetch('http://localhost:3000/api/auth/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
                     body: JSON.stringify({ username, password })
                 });
 
@@ -385,9 +382,7 @@
                     throw new Error(data.error || 'Falha na autenticação.');
                 }
 
-                // Salvar token e dados do usuário
-                localStorage.setItem('hc_token', data.token);
-                localStorage.setItem('hc_user', JSON.stringify(data.user));
+                // O servidor grava o token em cookie HttpOnly; nada é salvo em localStorage.
 
                 // Redirecionar para o dashboard
                 btn.innerHTML = '<i data-lucide="check-circle"></i> Sucesso! Redirecionando...';

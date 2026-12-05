@@ -1,42 +1,111 @@
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
-const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 const PDFDocument = require('pdfkit');
 const sharp = require('sharp');
-const { authenticate, authMiddleware, requireRole, verifyToken, ROLES } = require('./auth');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const cookieParser = require('cookie-parser');
+const {
+    authenticate,
+    authMiddleware,
+    requireRole,
+    verifyToken,
+    extractToken,
+    ROLES,
+    PHI_ROLES,
+    JWT_EXPIRES_IN
+} = require('./auth');
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
+app.disable('x-powered-by');
 
 const COPILOT_SVC_URL = process.env.COPILOT_SVC_URL || 'http://localhost:8000/api/copilot';
 const EXAMS_DIR = path.join(__dirname, 'public', 'exams');
+const DICOM_DIR = path.join(__dirname, 'public', 'dicom');
 
 // Ensure exams directory exists
 if (!fs.existsSync(EXAMS_DIR)) {
     fs.mkdirSync(EXAMS_DIR, { recursive: true });
 }
 
-app.use(cors());
-app.use(express.json());
-app.use('/pacs', express.static(path.join(__dirname, 'public')));
-app.use('/exams', express.static(EXAMS_DIR));
+// ─── Security headers (CSP compatível com CDNs usados no frontend) ──
+app.use(helmet({
+    contentSecurityPolicy: {
+        directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com'],
+            styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+            fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+            imgSrc: ["'self'", 'data:', 'blob:'],
+            connectSrc: ["'self'"],
+            workerSrc: ["'self'", 'blob:'],
+            objectSrc: ["'none'"],
+            frameAncestors: ["'none'"]
+        }
+    },
+    crossOriginResourcePolicy: { policy: 'same-origin' }
+}));
 
-// Serve frontend (web_prof)
-app.use(express.static(path.join(__dirname, '..', 'web_prof')));
+// ─── CORS restrito (allowlist via CORS_ORIGIN; padrão = same-origin) ──
+const corsOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+app.use(cors({
+    origin: corsOrigins.length ? corsOrigins : false,
+    credentials: true
+}));
+
+app.use(express.json({ limit: '100kb' }));
+app.use(cookieParser());
+
+// ─── Helpers ──────────────────────────────────────────
+const PATIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const EXAMS_ROOT = path.resolve(EXAMS_DIR);
+
+function isValidPatientId(id) {
+    return typeof id === 'string' && PATIENT_ID_RE.test(id);
+}
+
+// Resolve o diretório do paciente garantindo que não escape de EXAMS_DIR (anti path traversal).
+function safePatientDir(patientId) {
+    if (!isValidPatientId(patientId)) return null;
+    const dir = path.resolve(EXAMS_ROOT, patientId);
+    if (dir !== EXAMS_ROOT && !dir.startsWith(EXAMS_ROOT + path.sep)) return null;
+    return dir;
+}
+
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Muitas tentativas de login. Tente novamente em alguns minutos.' }
+});
+
+const phiContentGuard = [authMiddleware, requireRole(...PHI_ROLES)];
+
+// ─── Fixed assets protegidos: DICOM e PDFs de exames exigem auth + perfil ──
+app.use('/pacs/dicom', ...phiContentGuard, express.static(DICOM_DIR, { index: false, dotfiles: 'deny' }));
+app.use('/exams', ...phiContentGuard, express.static(EXAMS_DIR, { index: false, dotfiles: 'deny' }));
 
 // ─── Multer config for photo uploads ──────────────────
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 15 * 1024 * 1024 }, // 15MB max per file
+    limits: { fileSize: 15 * 1024 * 1024, files: 20 },
     fileFilter: (req, file, cb) => {
         const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
         if (allowed.includes(file.mimetype)) {
             cb(null, true);
         } else {
-            cb(new Error(`Formato não suportado: ${file.mimetype}. Use JPEG, PNG ou WebP.`));
+            cb(new Error('Formato de arquivo não suportado.'));
         }
     }
 });
@@ -46,8 +115,8 @@ const upload = multer({
 // ═══════════════════════════════════════════════════════
 
 // ─── Login ────────────────────────────────────────────
-app.post('/api/auth/login', (req, res) => {
-    const { username, password } = req.body;
+app.post('/api/auth/login', loginLimiter, (req, res) => {
+    const { username, password } = req.body || {};
 
     if (!username || !password) {
         return res.status(400).json({ error: 'Usuário e senha são obrigatórios.' });
@@ -58,20 +127,31 @@ app.post('/api/auth/login', (req, res) => {
         return res.status(401).json({ error: 'Credenciais inválidas.' });
     }
 
-    console.log(`[AUTH] Login bem-sucedido: ${result.user.name} (${result.user.role})`);
-    return res.json(result);
+    res.cookie('hc_token', result.token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 8 * 60 * 60 * 1000,
+        path: '/'
+    });
+
+    // O token também é devolvido para clientes de API (ex.: scripts de teste).
+    // O frontend NÃO o armazena; usa o cookie HttpOnly.
+    return res.json({ user: result.user, token: result.token });
+});
+
+// ─── Logout ───────────────────────────────────────────
+app.post('/api/auth/logout', (req, res) => {
+    res.clearCookie('hc_token', { path: '/' });
+    return res.json({ ok: true });
 });
 
 // ─── Verify token status ─────────────────────────────
 app.get('/api/auth/verify', (req, res) => {
-    const authHeader = req.headers['authorization'];
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ valid: false });
-    }
-    const decoded = verifyToken(authHeader.split(' ')[1]);
-    if (!decoded) {
-        return res.status(401).json({ valid: false });
-    }
+    const token = extractToken(req);
+    if (!token) return res.status(401).json({ valid: false });
+    const decoded = verifyToken(token);
+    if (!decoded) return res.status(401).json({ valid: false });
     return res.json({ valid: true, user: decoded });
 });
 
@@ -80,63 +160,76 @@ app.get('/api/auth/verify', (req, res) => {
 // ═══════════════════════════════════════════════════════
 
 // ─── Clinical Copilot: Summarize patient ──────────────
-app.get('/api/gateway/copilot/summarize/:id', authMiddleware, async (req, res) => {
+app.get('/api/gateway/copilot/summarize/:id', ...phiContentGuard, async (req, res) => {
+    const patientId = req.params.id;
+    if (!isValidPatientId(patientId)) {
+        return res.status(400).json({ error: 'Identificador de paciente inválido.' });
+    }
     try {
-        const patientId = req.params.id;
-        console.log(`[API_GW] Copilot summarize requested by ${req.user.name} for patient ${patientId}`);
-        const response = await axios.get(`${COPILOT_SVC_URL}/summarize/${patientId}`);
+        console.log('[API_GW] Copilot summarize solicitado');
+        const response = await axios.get(`${COPILOT_SVC_URL}/summarize/${encodeURIComponent(patientId)}`, { timeout: 15000 });
         return res.json(response.data);
     } catch (error) {
         const status = error.response ? error.response.status : 500;
-        return res.status(status).json({ error: "Erro no Gateway de API." });
+        console.error('[API_GW] Erro no copilot summarize (status %s)', status);
+        return res.status(status >= 400 && status < 600 ? status : 500).json({ error: 'Erro ao consultar o copilot clínico.' });
     }
 });
 
 // ─── Voice Structuring ────────────────────────────────
 app.post('/api/gateway/voice-structure', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
-        console.log(`[API_GW] Voice structure requested by ${req.user.name}`);
-        const response = await axios.post(`${COPILOT_SVC_URL}/structure-note`, req.body);
+        const rawText = req.body && req.body.raw_text;
+        if (typeof rawText !== 'string' || rawText.length === 0 || rawText.length > 20000) {
+            return res.status(400).json({ error: 'Texto da ditação inválido.' });
+        }
+        console.log('[API_GW] Voice structure solicitado');
+        const response = await axios.post(`${COPILOT_SVC_URL}/structure-note`, { raw_text: rawText }, { timeout: 60000 });
         return res.json(response.data);
     } catch (error) {
-        const status = error.response ? error.response.status : 500;
-        return res.status(status).json({ error: "Erro no Gateway de API ao estruturar voz." });
+        console.error('[API_GW] Erro ao estruturar voz');
+        return res.status(500).json({ error: 'Erro ao estruturar a nota clínica.' });
     }
 });
 
 // ─── Evolve Plan ──────────────────────────────────────
 app.post('/api/gateway/evolve-plan', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
-        console.log(`[API_GW] Evolve plan requested by ${req.user.name}`);
-        const response = await axios.post(`${COPILOT_SVC_URL}/evolve-plan`, req.body);
+        const { action_type, extra_info } = req.body || {};
+        if (typeof action_type !== 'string' || action_type.length === 0 || action_type.length > 100) {
+            return res.status(400).json({ error: 'Ação inválida.' });
+        }
+        if (typeof extra_info !== 'string' || extra_info.length === 0 || extra_info.length > 20000) {
+            return res.status(400).json({ error: 'Informação clínica inválida.' });
+        }
+        console.log('[API_GW] Evolve plan solicitado');
+        const response = await axios.post(`${COPILOT_SVC_URL}/evolve-plan`, { action_type, extra_info }, { timeout: 60000 });
         return res.json(response.data);
     } catch (error) {
-        const status = error.response ? error.response.status : 500;
-        return res.status(status).json({ error: "Erro no Gateway de API ao evoluir plano." });
+        console.error('[API_GW] Erro ao evoluir plano');
+        return res.status(500).json({ error: 'Erro ao evoluir o plano clínico.' });
     }
 });
 
-// ─── Sign Document (ICP-Brasil) ───────────────────────
+// ─── Sign Document (SIMULAÇÃO — NÃO é assinatura ICP-Brasil real) ───────
 app.post('/api/gateway/sign-document', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
-        const { provider, documentContent } = req.body;
-        console.log(`[API_GW] Assinatura cloud por ${req.user.name} via ${provider}`);
-        
-        await new Promise(resolve => setTimeout(resolve, 2500));
-        
-        if (!documentContent) {
-            return res.status(400).json({ success: false, error: "Documento vazio." });
+        const { provider, documentContent } = req.body || {};
+        if (typeof documentContent !== 'string' || documentContent.length === 0) {
+            return res.status(400).json({ success: false, error: 'Documento vazio.' });
         }
-        
+        console.log('[API_GW] Assinatura (simulada) solicitada');
+        await new Promise(resolve => setTimeout(resolve, 800));
         return res.json({
             success: true,
-            status: "signed",
+            status: 'simulated',
+            note: 'Assinatura SIMULADA para fins de demonstração. Não possui validade jurídica.',
             signer: req.user.name,
             timestamp: new Date().toISOString(),
-            tx_hash: "0x" + Math.random().toString(16).slice(2, 42) + " (ICP-Brasil Assinado)"
+            tx_hash: 'SIMULADO-' + Date.now().toString(16)
         });
     } catch (error) {
-        return res.status(500).json({ error: "Erro ao comunicar com a certificadora em nuvem." });
+        return res.status(500).json({ error: 'Erro ao processar a assinatura.' });
     }
 });
 
@@ -144,28 +237,33 @@ app.post('/api/gateway/sign-document', authMiddleware, requireRole(ROLES.MEDICO)
 // EXAM UPLOAD (Photo → PDF)
 // ═══════════════════════════════════════════════════════
 
-app.post('/api/gateway/exams/upload', authMiddleware, upload.array('photos', 20), async (req, res) => {
+app.post('/api/gateway/exams/upload', ...phiContentGuard, upload.array('photos', 20), async (req, res) => {
     try {
-        const { patientId, examType } = req.body;
+        const { patientId, examType } = req.body || {};
 
-        if (!patientId || !examType) {
-            return res.status(400).json({ error: "patientId e examType são obrigatórios." });
+        if (!isValidPatientId(patientId)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        if (typeof examType !== 'string' || examType.length === 0 || examType.length > 100) {
+            return res.status(400).json({ error: 'examType inválido.' });
         }
         if (!req.files || req.files.length === 0) {
-            return res.status(400).json({ error: "Nenhuma foto enviada." });
+            return res.status(400).json({ error: 'Nenhuma foto enviada.' });
         }
 
-        console.log(`[API_GW] Upload de ${req.files.length} foto(s) por ${req.user.name} | Paciente: ${patientId} | Tipo: ${examType}`);
+        const patientDir = safePatientDir(patientId);
+        if (!patientDir) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
 
-        // Create patient exams folder
-        const patientDir = path.join(EXAMS_DIR, patientId);
+        console.log('[API_GW] Upload de %d foto(s) processado', req.files.length);
+
         if (!fs.existsSync(patientDir)) {
             fs.mkdirSync(patientDir, { recursive: true });
         }
 
-        // Generate PDF from photos
         const timestamp = Date.now();
-        const safeExamType = examType.replace(/[^a-zA-Z0-9_\-\u00C0-\u024F ]/g, '').replace(/\s+/g, '_');
+        const safeExamType = examType.replace(/[^a-zA-Z0-9_\-\u00C0-\u024F ]/g, '').replace(/\s+/g, '_').slice(0, 60);
         const pdfFilename = `${timestamp}_${safeExamType}.pdf`;
         const pdfPath = path.join(patientDir, pdfFilename);
 
@@ -176,26 +274,21 @@ app.post('/api/gateway/exams/upload', authMiddleware, upload.array('photos', 20)
         for (let i = 0; i < req.files.length; i++) {
             const file = req.files[i];
 
-            // Optimize the image with sharp
             const optimized = await sharp(file.buffer)
                 .resize(1800, 2400, { fit: 'inside', withoutEnlargement: true })
                 .jpeg({ quality: 85 })
                 .toBuffer();
 
-            // Add a new page per image
             doc.addPage({ size: 'A4', margin: 30 });
 
-            // Header
             doc.fontSize(10)
                .fillColor('#555')
                .text(`HospitalCore — Exame: ${examType}`, 30, 20)
                .text(`Paciente ID: ${patientId} | Data: ${new Date().toLocaleDateString('pt-BR')} | Pág. ${i + 1}/${req.files.length}`, 30, 35)
                .text(`Enviado por: ${req.user.name} (${req.user.role})`, 30, 50);
 
-            // Separator line
             doc.moveTo(30, 65).lineTo(565, 65).strokeColor('#ccc').stroke();
 
-            // Image
             doc.image(optimized, 30, 75, {
                 fit: [535, 700],
                 align: 'center',
@@ -205,7 +298,6 @@ app.post('/api/gateway/exams/upload', authMiddleware, upload.array('photos', 20)
 
         doc.end();
 
-        // Wait for PDF to finish writing
         await new Promise((resolve, reject) => {
             writeStream.on('finish', resolve);
             writeStream.on('error', reject);
@@ -227,15 +319,18 @@ app.post('/api/gateway/exams/upload', authMiddleware, upload.array('photos', 20)
             }
         });
     } catch (error) {
-        console.error("[API_GW] Erro no upload de exames:", error);
-        return res.status(500).json({ error: "Erro ao processar upload de exames: " + error.message });
+        console.error('[API_GW] Erro no upload de exames');
+        return res.status(500).json({ error: 'Erro ao processar o upload do exame.' });
     }
 });
 
 // ─── List patient exams ───────────────────────────────
-app.get('/api/gateway/exams/:patientId', authMiddleware, (req, res) => {
+app.get('/api/gateway/exams/:patientId', ...phiContentGuard, (req, res) => {
     const patientId = req.params.patientId;
-    const patientDir = path.join(EXAMS_DIR, patientId);
+    const patientDir = safePatientDir(patientId);
+    if (!patientDir) {
+        return res.status(400).json({ error: 'patientId inválido.' });
+    }
 
     if (!fs.existsSync(patientDir)) {
         return res.json({ exams: [] });
@@ -245,7 +340,6 @@ app.get('/api/gateway/exams/:patientId', authMiddleware, (req, res) => {
         .filter(f => f.endsWith('.pdf'))
         .map(f => {
             const stats = fs.statSync(path.join(patientDir, f));
-            // Parse filename: <timestamp>_<examType>.pdf
             const parts = f.replace('.pdf', '').split('_');
             const ts = parseInt(parts[0], 10);
             const examType = parts.slice(1).join(' ');
@@ -265,12 +359,17 @@ app.get('/api/gateway/exams/:patientId', authMiddleware, (req, res) => {
 
 // ═══════════════════════════════════════════════════════
 
+// Serve frontend (web_prof) — assets públicos do app
+app.use(express.static(path.join(__dirname, '..', 'web_prof')));
+
+// Handler genérico de erros (sem vazar detalhes internos)
+app.use((err, req, res, next) => {
+    console.error('[API_GW] Erro não tratado:', err && err.name ? err.name : 'unknown');
+    if (res.headersSent) return next(err);
+    return res.status(500).json({ error: 'Erro interno.' });
+});
+
 app.listen(PORT, () => {
     console.log(`[API_GW] API Gateway BFF rodando na porta ${PORT}`);
-    console.log(`[API_GW] Usuários disponíveis para login:`);
-    console.log(`         dr.carlos / medico123 (Médico Ortopedia)`);
-    console.log(`         enf.ana / enfermeiro123 (Enfermagem UTI)`);
-    console.log(`         farm.lucia / farm123 (Farmácia)`);
-    console.log(`         recep.maria / recep123 (Recepção)`);
-    console.log(`         admin / admin123 (Administrador)`);
+    console.log('[API_GW] JWT expira em ' + JWT_EXPIRES_IN + '. Autenticação por cookie HttpOnly.');
 });

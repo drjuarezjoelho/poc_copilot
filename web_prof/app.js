@@ -1,33 +1,20 @@
 // ═══════════════════════════════════════════════════════
-// AUTH GUARD — Redirect to login if no valid token
+// AUTH — autenticação via cookie HttpOnly (sem token em JS/localStorage)
 // ═══════════════════════════════════════════════════════
-const HC_TOKEN_KEY = 'hc_token';
-const HC_USER_KEY = 'hc_user';
-
-function getToken() {
-    return localStorage.getItem(HC_TOKEN_KEY);
-}
-
-function getUser() {
-    try {
-        return JSON.parse(localStorage.getItem(HC_USER_KEY));
-    } catch { return null; }
-}
+let currentUser = null;
 
 function authHeaders() {
-    return {
-        'Authorization': 'Bearer ' + getToken(),
-        'Content-Type': 'application/json'
-    };
+    return { 'Content-Type': 'application/json' };
 }
 
 function authHeadersRaw() {
-    return { 'Authorization': 'Bearer ' + getToken() };
+    return {};
 }
 
-function logout() {
-    localStorage.removeItem(HC_TOKEN_KEY);
-    localStorage.removeItem(HC_USER_KEY);
+async function logout() {
+    try {
+        await fetch('http://localhost:3000/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch (_) { /* ignora falha de rede no logout */ }
     window.location.href = 'login.html';
 }
 
@@ -79,26 +66,18 @@ function processSelectPatientReminder(sectionId) {
 
 // Auth guard: run on page load
 (async function checkAuth() {
-    const token = getToken();
-    if (!token) {
-        window.location.href = 'login.html';
-        return;
-    }
-
     try {
-        const res = await fetch('http://localhost:3000/api/auth/verify', {
-            headers: { 'Authorization': 'Bearer ' + token }
-        });
+        const res = await fetch('http://localhost:3000/api/auth/verify', { credentials: 'include' });
         const data = await res.json();
         if (!data.valid) {
-            logout();
+            window.location.href = 'login.html';
             return;
         }
-        // Populate user profile in sidebar
+        currentUser = data.user;
         populateUserProfile(data.user);
     } catch (err) {
-        console.error('Auth check failed:', err);
-        logout();
+        console.error('Auth check failed');
+        window.location.href = 'login.html';
     }
 })();
 
@@ -138,8 +117,8 @@ cornerstoneTools.external.cornerstoneMath = cornerstoneMath;
 cornerstoneTools.external.Hammer = Hammer;
 cornerstoneWADOImageLoader.configure({ 
     beforeSend: function(xhr) {
-        const token = getToken();
-        if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+        // Cookie HttpOnly é enviado automaticamente (same-origin).
+        xhr.withCredentials = true;
     } 
 });
 cornerstoneTools.init();
@@ -206,7 +185,8 @@ async function fetchData(patientId) {
 
     try {
         const response = await fetch(`${API_GATEWAY_URL}/${patientId}`, {
-            headers: authHeadersRaw()
+            headers: authHeadersRaw(),
+            credentials: 'include'
         });
 
         if (response.status === 401 || response.status === 403) {
@@ -237,15 +217,20 @@ async function fetchData(patientId) {
 function renderResults(data) {
     const alertsContainer = document.getElementById('alerts-container');
     alertsContainer.innerHTML = '';
-    if (data.alerts && data.alerts.length > 0) {
+    if (Array.isArray(data.alerts) && data.alerts.length > 0) {
         data.alerts.forEach(alertText => {
             const div = document.createElement('div');
             div.className = 'alert-item';
-            div.innerHTML = `<i data-lucide="alert-triangle"></i> ${alertText}`;
+            const icon = document.createElement('i');
+            icon.setAttribute('data-lucide', 'alert-triangle');
+            div.appendChild(icon);
+            div.appendChild(document.createTextNode(' ' + String(alertText)));
             alertsContainer.appendChild(div);
         });
     }
-    document.getElementById('res-summary').innerHTML = data.clinical_summary.replace(/\n/g, '<br/>');
+    const summaryEl = document.getElementById('res-summary');
+    summaryEl.textContent = String(data.clinical_summary || '');
+    summaryEl.style.whiteSpace = 'pre-line';
     lucide.createIcons();
 }
 
@@ -393,6 +378,7 @@ async function sendVoiceForStructuring(text) {
         const response = await fetch('http://localhost:3000/api/gateway/voice-structure', {
             method: 'POST',
             headers: authHeaders(),
+            credentials: 'include',
             body: JSON.stringify({ raw_text: text })
         });
         const data = await response.json();
@@ -467,6 +453,7 @@ async function submitDiagnostic() {
         const response = await fetch('http://localhost:3000/api/gateway/evolve-plan', {
             method: 'POST',
             headers: authHeaders(),
+            credentials: 'include',
             body: JSON.stringify({ action_type: actionType, extra_info: extraInfo })
         });
 
@@ -539,6 +526,7 @@ async function requestSignature() {
         const response = await fetch('http://localhost:3000/api/gateway/sign-document', {
             method: 'POST',
             headers: authHeaders(),
+            credentials: 'include',
             body: JSON.stringify({ provider, documentContent: text })
         });
 
@@ -585,19 +573,23 @@ function handlePhotoSelect(files) {
     grid.innerHTML = '';
     grid.classList.remove('hidden');
 
-    selectedPhotos.forEach((file, idx) => {
-        const reader = new FileReader();
-        reader.onload = function(e) {
-            const thumb = document.createElement('div');
-            thumb.className = 'photo-thumb';
-            thumb.innerHTML = `
-                <img src="${e.target.result}" alt="Foto ${idx + 1}">
-                <span class="thumb-label">Foto ${idx + 1}</span>
-            `;
-            grid.appendChild(thumb);
-        };
-        reader.readAsDataURL(file);
-    });
+        selectedPhotos.forEach((file, idx) => {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const thumb = document.createElement('div');
+                thumb.className = 'photo-thumb';
+                const img = document.createElement('img');
+                img.src = e.target.result;
+                img.alt = 'Foto ' + (idx + 1);
+                const label = document.createElement('span');
+                label.className = 'thumb-label';
+                label.textContent = 'Foto ' + (idx + 1);
+                thumb.appendChild(img);
+                thumb.appendChild(label);
+                grid.appendChild(thumb);
+            };
+            reader.readAsDataURL(file);
+        });
 
     document.getElementById('btn-upload-exam').disabled = false;
     document.getElementById('btn-clear-photos').style.display = 'flex';
@@ -641,6 +633,7 @@ async function uploadExamPhotos() {
         const response = await fetch('http://localhost:3000/api/gateway/exams/upload', {
             method: 'POST',
             headers: authHeadersRaw(),
+            credentials: 'include',
             body: formData
         });
 
@@ -682,7 +675,8 @@ async function loadPatientExams(patientId) {
 
     try {
         const response = await fetch(`http://localhost:3000/api/gateway/exams/${patientId}`, {
-            headers: authHeadersRaw()
+            headers: authHeadersRaw(),
+            credentials: 'include'
         });
         const data = await response.json();
 
@@ -699,18 +693,43 @@ async function loadPatientExams(patientId) {
 
             const card = document.createElement('div');
             card.className = 'exam-card';
-            card.innerHTML = `
-                <div class="exam-card-icon">
-                    <i data-lucide="file-text" style="width:24px; height:24px; color: #ef4444;"></i>
-                </div>
-                <div class="exam-card-info">
-                    <span class="exam-card-title">${exam.examType}</span>
-                    <span class="exam-card-meta">${dateStr} • ${sizeKB} KB</span>
-                </div>
-                <a href="http://localhost:3000${exam.url}" target="_blank" class="btn btn-secondary" style="padding: 0.4rem 0.75rem; font-size: 0.8rem;">
-                    <i data-lucide="external-link" style="width:14px;height:14px;"></i> Abrir PDF
-                </a>
-            `;
+
+            const iconWrap = document.createElement('div');
+            iconWrap.className = 'exam-card-icon';
+            const icon = document.createElement('i');
+            icon.setAttribute('data-lucide', 'file-text');
+            icon.style.width = '24px';
+            icon.style.height = '24px';
+            icon.style.color = '#ef4444';
+            iconWrap.appendChild(icon);
+
+            const info = document.createElement('div');
+            info.className = 'exam-card-info';
+            const title = document.createElement('span');
+            title.className = 'exam-card-title';
+            title.textContent = String(exam.examType || '');
+            const meta = document.createElement('span');
+            meta.className = 'exam-card-meta';
+            meta.textContent = dateStr + ' • ' + sizeKB + ' KB';
+            info.appendChild(title);
+            info.appendChild(meta);
+
+            const link = document.createElement('a');
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.className = 'btn btn-secondary';
+            link.style.padding = '0.4rem 0.75rem';
+            link.style.fontSize = '0.8rem';
+            link.textContent = 'Abrir PDF';
+            if (typeof exam.url === 'string' && exam.url.startsWith('/exams/')) {
+                link.href = 'http://localhost:3000' + exam.url;
+            } else {
+                link.removeAttribute('href');
+            }
+
+            card.appendChild(iconWrap);
+            card.appendChild(info);
+            card.appendChild(link);
             examList.appendChild(card);
         });
         lucide.createIcons();
