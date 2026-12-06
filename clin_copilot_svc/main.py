@@ -6,8 +6,8 @@ from flask import Flask, jsonify, request
 from anthropic import Anthropic
 from dotenv import load_dotenv
 
-# Carrega variáveis do .env se existir
-load_dotenv()
+# Carrega variáveis do .env na raiz do projeto (independente do cwd)
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB por requisição
@@ -15,7 +15,7 @@ app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB por requisição
 # Configurações
 PEP_SERVICE_URL = os.getenv("PEP_SERVICE_URL", "http://localhost:3001/api/patients/{id}/context")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-3-5-haiku-latest")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 MAX_INPUT_CHARS = 20000
 PATIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
