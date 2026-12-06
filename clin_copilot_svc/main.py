@@ -15,7 +15,7 @@ app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB por requisição
 # Configurações
 PEP_SERVICE_URL = os.getenv("PEP_SERVICE_URL", "http://localhost:3001/api/patients/{id}/context")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
 MAX_INPUT_CHARS = 20000
 PATIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -30,11 +30,14 @@ def call_claude(system_prompt, user_content):
     try:
         message = client.messages.create(
             model=CLAUDE_MODEL,
-            max_tokens=1024,
+            max_tokens=4096,
             system=system_prompt,
             messages=[{"role": "user", "content": user_content}]
         )
-        return message.content[0].text
+        # Modelos novos podem retornar blocos de "thinking" antes do texto;
+        # concatena apenas os blocos textuais.
+        parts = [b.text for b in message.content if getattr(b, "type", None) == "text"]
+        return "".join(parts).strip()
     except Exception as e:  # noqa: BLE001
         # Log interno sem dados do paciente
         print(f"[CLIN_SVC] Erro na Claude API: {type(e).__name__}")
