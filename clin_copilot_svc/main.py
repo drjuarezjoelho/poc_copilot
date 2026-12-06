@@ -100,35 +100,66 @@ Mantenha o tom profissional. Priorize identificar alergias e meta-inflamação."
     })
 
 
-# ═══ 2. VOICE STRUCTURE (SOAP) ═══
+# ═══ 2. VOICE STRUCTURE (SOAP) — grounded no paciente ═══
+def fetch_patient_context(patient_id):
+    """Busca o contexto do paciente no PEP (best-effort; falha silenciosa)."""
+    if not patient_id or not isinstance(patient_id, str) or not PATIENT_ID_RE.match(patient_id):
+        return None
+    try:
+        url = PEP_SERVICE_URL.format(id=patient_id)
+        r = requests.get(url, timeout=5)
+        if r.status_code != 200:
+            return None
+        return r.json()
+    except requests.exceptions.RequestException:
+        return None
+
+
 @app.route("/api/copilot/structure-note", methods=["POST"])
 def structure_voice_note():
     data = request.get_json(silent=True) or {}
     raw_text = data.get("raw_text", "")
+    patient_id = data.get("patient_id")
 
     if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_INPUT_CHARS:
         return jsonify({"error": "Texto da ditação inválido."}), 400
 
-    system_prompt = """Você deve transformar uma ditação médica livre em uma nota estruturada SOAP (Subjetivo, Objetivo, Avaliação, Plano).
-O médico é um ortopedista regenerativo. Utilize terminologia técnica adequada (ex: gonartrose, ahlbäck, preparo do solo, meta-inflamação).
+    patient = fetch_patient_context(patient_id)
+    patient_block = ""
+    if patient:
+        allergies = patient.get("allergies") or []
+        conditions = patient.get("conditions") or []
+        meds = [m.get("name", "") for m in (patient.get("currentMedications") or []) if isinstance(m, dict)]
+        patient_block = (
+            "\n\nDADOS DO PACIENTE (prontuário) — use para fundamentar Avaliação/Plano e gerar ALERTAS:\n"
+            f"- Idade: {patient.get('age', '?')} | Sexo: {patient.get('gender', '?')}\n"
+            f"- Comorbidades: {', '.join(conditions) if conditions else 'nenhuma registrada'}\n"
+            f"- Alergias: {', '.join(allergies) if allergies else 'nenhuma registrada'}\n"
+            f"- Medicações em uso: {', '.join(meds) if meds else 'nenhuma'}\n"
+        )
 
-Formato de Saída (JSON):
+    system_prompt = """Você é um assistente clínico de ortopedia/medicina regenerativa. Transforme a ditação médica em uma nota SOAP.
+Fundamente Objetivo/Avaliação/Plano nos DADOS DO PACIENTE quando fornecidos.
+Gere ALERTAS de segurança objetivos no array "alerts": (1) medicamento do plano ao qual o paciente é alérgico; (2) interação com medicação em uso; (3) sinais de alarme; (4) dados críticos ausentes. NÃO invente dados ausentes.
+Formato de saída OBRIGATÓRIO (JSON):
 {
-  "structured": {
-    "subjective": "...",
-    "objective": "...",
-    "assessment": "...",
-    "plan": "..."
-  },
-  "suggestions": ["...", "..."]
-}"""
+  "structured": {"subjective": "...", "objective": "...", "assessment": "...", "plan": "..."},
+  "suggestions": ["..."],
+  "alerts": ["..."]
+}
+Se não houver alertas, retorne "alerts": [].""" + patient_block
 
     raw_response = call_claude(system_prompt, f"Ditação Médica: {raw_text}")
 
     result = extract_json(raw_response, {
         "structured": {"subjective": raw_text, "objective": "", "assessment": "", "plan": ""},
-        "suggestions": ["Não foi possível estruturar a nota automaticamente."]
+        "suggestions": ["Não foi possível estruturar a nota automaticamente."],
+        "alerts": []
     })
+    if not isinstance(result, dict):
+        result = {"structured": {"subjective": raw_text}}
+    result.setdefault("suggestions", [])
+    result.setdefault("alerts", [])
 
     return jsonify(result)
 

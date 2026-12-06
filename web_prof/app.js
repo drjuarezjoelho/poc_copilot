@@ -440,9 +440,13 @@ async function sendVoiceForStructuring(text) {
             method: 'POST',
             headers: authHeaders(),
             credentials: 'include',
-            body: JSON.stringify({ raw_text: text })
+            body: JSON.stringify({ raw_text: text, patient_id: currentPatientId })
         });
         const data = await response.json();
+
+        if (!data.structured) {
+            throw new Error('Resposta inválida da IA.');
+        }
 
         const resultsEl = document.getElementById('nlp-results');
         resultsEl.classList.remove('hidden');
@@ -450,15 +454,45 @@ async function sendVoiceForStructuring(text) {
         const fields = { 's': 'subjective', 'o': 'objective', 'a': 'assessment', 'p': 'plan' };
         for (const [id, key] of Object.entries(fields)) {
             const el = document.getElementById(`nlp-${id}`);
-            el.value = data.structured[key];
+            el.value = data.structured[key] || '';
             autoShrinkHeight(el);
         }
 
+        renderVoiceAlerts(data.alerts);
         renderSuggestions(data.suggestions);
         resetDictationUI();
         lucide.createIcons();
     } catch (err) {
         console.error("Struct error:", err);
+    }
+}
+
+function renderVoiceAlerts(alerts) {
+    const resultsEl = document.getElementById('nlp-results');
+    let box = document.getElementById('nlp-alerts');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'nlp-alerts';
+        box.style.cssText = 'border:1px solid #ef4444;background:#fef2f2;color:#991b1b;border-radius:0.5rem;padding:0.5rem 0.75rem;margin-bottom:0.75rem;font-size:0.8125rem;';
+        resultsEl.insertBefore(box, resultsEl.firstChild);
+    }
+    box.innerHTML = '';
+    if (Array.isArray(alerts) && alerts.length > 0) {
+        const title = document.createElement('strong');
+        title.textContent = 'Alertas de seguranca';
+        box.appendChild(title);
+        const ul = document.createElement('ul');
+        ul.style.cssText = 'margin:0.25rem 0 0 1rem;padding:0;';
+        alerts.forEach(a => {
+            const li = document.createElement('li');
+            li.style.marginBottom = '0.25rem';
+            li.textContent = String(a);
+            ul.appendChild(li);
+        });
+        box.appendChild(ul);
+        box.style.display = 'block';
+    } else {
+        box.style.display = 'none';
     }
 }
 

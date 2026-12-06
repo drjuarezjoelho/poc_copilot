@@ -186,11 +186,16 @@ app.get('/api/gateway/copilot/summarize/:id', ...phiContentGuard, async (req, re
 app.post('/api/gateway/voice-structure', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
         const rawText = req.body && req.body.raw_text;
+        const rawPatientId = req.body && req.body.patient_id;
         if (typeof rawText !== 'string' || rawText.length === 0 || rawText.length > 20000) {
             return res.status(400).json({ error: 'Texto da ditação inválido.' });
         }
-        console.log('[API_GW] Voice structure solicitado');
-        const response = await axios.post(`${COPILOT_SVC_URL}/structure-note`, { raw_text: rawText }, { timeout: 60000 });
+        const payload = { raw_text: rawText };
+        if (typeof rawPatientId === 'string' && isValidPatientId(rawPatientId)) {
+            payload.patient_id = rawPatientId;
+        }
+        console.log('[API_GW] Voice structure solicitado (grounded=%s)', Boolean(payload.patient_id));
+        const response = await axios.post(`${COPILOT_SVC_URL}/structure-note`, payload, { timeout: 60000 });
         return res.json(response.data);
     } catch (error) {
         console.error('[API_GW] Erro ao estruturar voz');
