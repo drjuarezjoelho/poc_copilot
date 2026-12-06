@@ -269,6 +269,7 @@ let finalTranscript = '';
 let silenceTimer = null;
 const SILENCE_TIMEOUT_MS = 5000;
 let lastInterpretationText = '';
+let isRecording = false;
 
 function speechErrorText(code) {
     switch (code) {
@@ -310,13 +311,11 @@ if (SpeechRecognitionCtor) {
     recognition.lang = 'pt-BR';
 
     recognition.onstart = function() {
-        finalTranscript = '';
-        lastInterpretationText = '';
         document.getElementById('recording-status').classList.remove('hidden');
         document.getElementById('btn-dictate').classList.add('hidden');
-        document.getElementById('interim-text').classList.remove('hidden');
-        document.getElementById('interim-text').innerText = 'Pode falar, estou ouvindo...';
-        resetSilenceTimer();
+        const interim = document.getElementById('interim-text');
+        interim.classList.remove('hidden');
+        if (!finalTranscript) interim.innerText = 'Pode falar, estou ouvindo...';
         lucide.createIcons();
     };
 
@@ -335,18 +334,26 @@ if (SpeechRecognitionCtor) {
 
     recognition.onerror = function(event) {
         console.error('Erro de voz:', event.error);
-        if (event.error !== 'no-speech' && event.error !== 'aborted') {
-            const msg = speechErrorText(event.error);
-            const interim = document.getElementById('interim-text');
-            if (interim) { interim.classList.remove('hidden'); interim.textContent = msg; }
-            alert(msg);
-        }
-        stopDictation(true);
+        // 'no-speech'/'aborted' são normais durante pausas; o onend reinicia a escuta.
+        if (event.error === 'no-speech' || event.error === 'aborted') return;
+        isRecording = false;
+        const msg = speechErrorText(event.error);
+        const interim = document.getElementById('interim-text');
+        if (interim) { interim.classList.remove('hidden'); interim.textContent = msg; }
+        alert(msg);
+        try { recognition.stop(); } catch (_) {}
+        resetDictationUI();
     };
 
     recognition.onend = function() {
-        clearTimeout(silenceTimer);
         document.getElementById('silence-timer').classList.add('hidden');
+        if (isRecording) {
+            // Mantém a escuta entre pausas/fins automáticos do stream.
+            setTimeout(() => {
+                if (!isRecording) return;
+                try { recognition.start(); } catch (_) {}
+            }, 250);
+        }
     };
 }
 
@@ -391,21 +398,25 @@ async function startDictation() {
         alert(speechErrorText(perm.code));
         return;
     }
+    finalTranscript = '';
+    lastInterpretationText = '';
+    isRecording = true;
     try {
         recognition.start();
     } catch (e) {
         if (e && e.name === 'InvalidStateError') return;
+        isRecording = false;
         alert('Não foi possível iniciar a gravação: ' + (e && e.message ? e.message : e));
     }
 }
 
 function stopDictation(fromError) {
+    isRecording = false;
     if (recognition) {
         try { recognition.stop(); } catch (_) {}
         if (fromError) { resetDictationUI(); return; }
-        document.getElementById('interim-text').innerText = "Processando ditação...";
-        
         if (finalTranscript.trim().length > 0) {
+            document.getElementById('interim-text').innerText = "Processando ditação...";
             sendVoiceForStructuring(finalTranscript.trim());
         } else {
             resetDictationUI();
