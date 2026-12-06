@@ -35,19 +35,25 @@ if (!fs.existsSync(EXAMS_DIR)) {
     fs.mkdirSync(EXAMS_DIR, { recursive: true });
 }
 
-// ─── Security headers (CSP compatível com CDNs usados no frontend) ──
+// ─── Security headers (CSP compatível com CDNs e handlers inline usados no frontend) ──
+// useDefaults:false evita que os defaults do helmet vazem (script-src-attr 'none'
+// bloquearia onclick/onsubmit inline; upgrade-insecure-requests quebraria HTTP local).
 app.use(helmet({
     contentSecurityPolicy: {
+        useDefaults: false,
         directives: {
             defaultSrc: ["'self'"],
+            baseUri: ["'self'"],
             scriptSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com'],
+            scriptSrcAttr: ["'unsafe-inline'"],
             styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-            fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+            fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
             imgSrc: ["'self'", 'data:', 'blob:'],
             connectSrc: ["'self'"],
             workerSrc: ["'self'", 'blob:'],
             objectSrc: ["'none'"],
-            frameAncestors: ["'none'"]
+            frameAncestors: ["'none'"],
+            formAction: ["'self'"]
         }
     },
     crossOriginResourcePolicy: { policy: 'same-origin' }

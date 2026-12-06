@@ -13,7 +13,7 @@ function authHeadersRaw() {
 
 async function logout() {
     try {
-        await fetch('http://localhost:3000/api/auth/logout', { method: 'POST', credentials: 'include' });
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
     } catch (_) { /* ignora falha de rede no logout */ }
     window.location.href = 'login.html';
 }
@@ -67,7 +67,7 @@ function processSelectPatientReminder(sectionId) {
 // Auth guard: run on page load
 (async function checkAuth() {
     try {
-        const res = await fetch('http://localhost:3000/api/auth/verify', { credentials: 'include' });
+        const res = await fetch('/api/auth/verify', { credentials: 'include' });
         const data = await res.json();
         if (!data.valid) {
             window.location.href = 'login.html';
@@ -105,7 +105,7 @@ function populateUserProfile(user) {
 // ═══════════════════════════════════════════════════════
 // GATEWAY URL
 // ═══════════════════════════════════════════════════════
-const API_GATEWAY_URL = 'http://localhost:3000/api/gateway/copilot/summarize';
+const API_GATEWAY_URL = '/api/gateway/copilot/summarize';
 
 // ═══════════════════════════════════════════════════════
 // CORNERSTONE (DICOM) INIT
@@ -246,7 +246,7 @@ function loadDicomImage(patientId) {
     const isEnabled = enabledElements.some(e => e.element === element);
     if (!isEnabled) cornerstone.enable(element);
 
-    const imageId = 'wadouri:http://localhost:3000/pacs/dicom/study1_image1.dcm';
+    const imageId = 'wadouri:/pacs/dicom/study1_image1.dcm';
 
     cornerstone.loadImage(imageId).then(function(image) {
         cornerstone.displayImage(element, image);
@@ -375,7 +375,7 @@ async function sendVoiceForStructuring(text) {
     lastInterpretationText = text;
 
     try {
-        const response = await fetch('http://localhost:3000/api/gateway/voice-structure', {
+        const response = await fetch('/api/gateway/voice-structure', {
             method: 'POST',
             headers: authHeaders(),
             credentials: 'include',
@@ -450,7 +450,7 @@ async function submitDiagnostic() {
     if (!extraInfo.trim()) return alert("Por favor, preencha a informação solicitada.");
 
     try {
-        const response = await fetch('http://localhost:3000/api/gateway/evolve-plan', {
+        const response = await fetch('/api/gateway/evolve-plan', {
             method: 'POST',
             headers: authHeaders(),
             credentials: 'include',
@@ -523,7 +523,7 @@ async function requestSignature() {
     document.getElementById('signature-status-container').classList.remove('hidden');
 
     try {
-        const response = await fetch('http://localhost:3000/api/gateway/sign-document', {
+        const response = await fetch('/api/gateway/sign-document', {
             method: 'POST',
             headers: authHeaders(),
             credentials: 'include',
@@ -630,7 +630,7 @@ async function uploadExamPhotos() {
     selectedPhotos.forEach(f => formData.append('photos', f));
 
     try {
-        const response = await fetch('http://localhost:3000/api/gateway/exams/upload', {
+        const response = await fetch('/api/gateway/exams/upload', {
             method: 'POST',
             headers: authHeadersRaw(),
             credentials: 'include',
@@ -674,7 +674,7 @@ async function loadPatientExams(patientId) {
     examList.innerHTML = '<div style="display:flex;align-items:center;gap:0.5rem;color:var(--text-muted);"><div class="spinner" style="width:16px;height:16px;margin:0;border-width:2px;"></div> Carregando...</div>';
 
     try {
-        const response = await fetch(`http://localhost:3000/api/gateway/exams/${patientId}`, {
+        const response = await fetch(`/api/gateway/exams/${patientId}`, {
             headers: authHeadersRaw(),
             credentials: 'include'
         });
@@ -722,7 +722,7 @@ async function loadPatientExams(patientId) {
             link.style.fontSize = '0.8rem';
             link.textContent = 'Abrir PDF';
             if (typeof exam.url === 'string' && exam.url.startsWith('/exams/')) {
-                link.href = 'http://localhost:3000' + exam.url;
+                link.href = '' + exam.url;
             } else {
                 link.removeAttribute('href');
             }
