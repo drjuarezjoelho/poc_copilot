@@ -270,8 +270,41 @@ let silenceTimer = null;
 const SILENCE_TIMEOUT_MS = 5000;
 let lastInterpretationText = '';
 
-if ('webkitSpeechRecognition' in window) {
-    recognition = new webkitSpeechRecognition();
+function speechErrorText(code) {
+    switch (code) {
+        case 'not-allowed':
+        case 'service-not-allowed':
+            return 'Microfone bloqueado. Clique no ícone do cadeado na barra de endereço, permita o microfone para este site e tente novamente.';
+        case 'audio-capture':
+            return 'Nenhum microfone disponível. Verifique se há microfone conectado e habilitado.';
+        case 'network':
+            return 'O serviço de reconhecimento de voz do navegador falhou (rede). Tente novamente; se persistir, use Google Chrome ou Microsoft Edge.';
+        case 'no-speech':
+            return 'Nada foi captado. Fale mais perto do microfone e tente de novo.';
+        case 'aborted':
+            return 'Gravação interrompida.';
+        default:
+            return 'Erro no microfone: ' + code;
+    }
+}
+
+async function ensureMicPermission() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return { ok: false, code: 'not-allowed' };
+    }
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(t => t.stop());
+        return { ok: true };
+    } catch (e) {
+        const code = (e && (e.name === 'NotFoundError' || e.name === 'NotReadableError')) ? 'audio-capture' : 'not-allowed';
+        return { ok: false, code };
+    }
+}
+
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SpeechRecognitionCtor) {
+    recognition = new SpeechRecognitionCtor();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = 'pt-BR';
@@ -293,7 +326,6 @@ if ('webkitSpeechRecognition' in window) {
         for (let i = event.resultIndex; i < event.results.length; ++i) {
             if (event.results[i].isFinal) {
                 finalTranscript += event.results[i][0].transcript + ' ';
-                // Optional: Debounced live interpretation here if desired
             } else {
                 interimTranscript += event.results[i][0].transcript;
             }
@@ -302,11 +334,14 @@ if ('webkitSpeechRecognition' in window) {
     };
 
     recognition.onerror = function(event) {
-        console.error("Erro no microfone: ", event.error);
-        if (event.error !== 'no-speech') {
-            alert("Erro no microfone: " + event.error);
+        console.error('Erro de voz:', event.error);
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+            const msg = speechErrorText(event.error);
+            const interim = document.getElementById('interim-text');
+            if (interim) { interim.classList.remove('hidden'); interim.textContent = msg; }
+            alert(msg);
         }
-        stopDictation();
+        stopDictation(true);
     };
 
     recognition.onend = function() {
@@ -342,17 +377,32 @@ function resetSilenceTimer() {
     }, SILENCE_TIMEOUT_MS);
 }
 
-function startDictation() {
+async function startDictation() {
     if (!recognition) {
-        alert("Navegador sem suporte a voz.");
+        alert('Este navegador não suporta ditado por voz. Use Google Chrome ou Microsoft Edge.');
         return;
     }
-    recognition.start();
+    if (!window.isSecureContext) {
+        alert('O ditado por voz exige HTTPS ou localhost.');
+        return;
+    }
+    const perm = await ensureMicPermission();
+    if (!perm.ok) {
+        alert(speechErrorText(perm.code));
+        return;
+    }
+    try {
+        recognition.start();
+    } catch (e) {
+        if (e && e.name === 'InvalidStateError') return;
+        alert('Não foi possível iniciar a gravação: ' + (e && e.message ? e.message : e));
+    }
 }
 
-function stopDictation() {
+function stopDictation(fromError) {
     if (recognition) {
-        recognition.stop();
+        try { recognition.stop(); } catch (_) {}
+        if (fromError) { resetDictationUI(); return; }
         document.getElementById('interim-text').innerText = "Processando ditação...";
         
         if (finalTranscript.trim().length > 0) {
