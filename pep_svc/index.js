@@ -176,6 +176,35 @@ app.post('/api/patients/:id/notes', (req, res) => {
   return res.status(201).json({ ok: true, note });
 });
 
+// ─── Editar nota existente ───────────────────────────
+app.put('/api/patients/:id/notes/:noteId', (req, res) => {
+  const patientId = req.params.id;
+  const noteId = req.params.noteId;
+  if (!PATIENT_ID_RE.test(patientId)) {
+    return res.status(400).json({ error: "Identificador de paciente inválido." });
+  }
+  const list = notesByPatient[patientId] || [];
+  const idx = list.findIndex(n => n.id === noteId);
+  if (idx === -1) {
+    return res.status(404).json({ error: "Nota não encontrada." });
+  }
+  const { structured } = req.body || {};
+  if (!structured || typeof structured !== 'object') {
+    return res.status(400).json({ error: "Nota inválida." });
+  }
+  const cleanStructured = {};
+  ['subjective', 'objective', 'assessment', 'plan'].forEach(k => {
+    cleanStructured[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
+  });
+  list[idx] = Object.assign({}, list[idx], {
+    structured: cleanStructured,
+    updatedAt: new Date().toISOString()
+  });
+  notesByPatient[patientId] = list;
+  writeJson(NOTES_FILE, notesByPatient);
+  return res.json({ ok: true, note: list[idx] });
+});
+
 // Handler genérico (sem vazar detalhes internos)
 app.use((err, req, res, next) => {
   console.error('[PEP_SVC] Erro não tratado');

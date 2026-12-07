@@ -211,7 +211,7 @@ async function fetchData(patientId) {
 
         loadDicomImage(patientId);
         loadPatientExams(patientId);
-        loadLastNote(patientId);
+        loadClinicalHistory(patientId);
     } catch (error) {
         alert(error.message);
         loadingState.classList.add('hidden');
@@ -513,7 +513,7 @@ async function saveNoteToRecord() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Erro ao salvar');
         if (statusEl) { statusEl.textContent = 'Nota salva no prontuário.'; statusEl.style.color = 'var(--success)'; }
-        loadLastNote(currentPatientId);
+        loadClinicalHistory(currentPatientId);
     } catch (e) {
         if (statusEl) { statusEl.textContent = 'Falha ao salvar.'; statusEl.style.color = 'var(--danger)'; }
         alert('Erro ao salvar a nota: ' + (e && e.message ? e.message : e));
@@ -522,43 +522,142 @@ async function saveNoteToRecord() {
     }
 }
 
-async function loadLastNote(patientId) {
-    const section = document.getElementById('last-note-section');
-    const meta = document.getElementById('last-note-meta');
-    const body = document.getElementById('last-note-body');
-    if (!section || !meta || !body) return;
+async function loadClinicalHistory(patientId) {
+    const section = document.getElementById('clinical-history-section');
+    const container = document.getElementById('clinical-history');
+    if (!section || !container) return;
     section.classList.add('hidden');
+    container.innerHTML = '';
     try {
         const res = await fetch('/api/gateway/notes/' + encodeURIComponent(patientId), { credentials: 'include' });
         if (!res.ok) return;
         const data = await res.json();
         const notes = Array.isArray(data.notes) ? data.notes : [];
         if (notes.length === 0) return;
-        const last = notes.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-        const s = last.structured || {};
-        meta.textContent = new Date(last.createdAt).toLocaleString('pt-BR') + ' • ' + (last.author || '');
-        body.innerHTML = '';
-        [['S', s.subjective], ['O', s.objective], ['A', s.assessment], ['P', s.plan]].forEach(([label, val]) => {
-            if (!val) return;
-            const p = document.createElement('p');
-            p.style.margin = '0.25rem 0';
-            const strong = document.createElement('strong');
-            strong.textContent = label + ': ';
-            p.appendChild(strong);
-            p.appendChild(document.createTextNode(String(val)));
-            body.appendChild(p);
+
+        const sorted = notes.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const order = [];
+        const groups = {};
+        sorted.forEach(n => {
+            const key = new Date(n.createdAt).toLocaleDateString('pt-BR');
+            if (!groups[key]) { groups[key] = []; order.push(key); }
+            groups[key].push(n);
         });
-        if (Array.isArray(last.alerts) && last.alerts.length > 0) {
-            const a = document.createElement('p');
-            a.style.margin = '0.5rem 0 0';
-            a.style.color = '#991b1b';
-            a.textContent = 'Alertas: ' + last.alerts.join(' | ');
-            body.appendChild(a);
-        }
+
+        order.forEach(key => {
+            const h = document.createElement('h5');
+            h.style.cssText = 'margin:0.75rem 0 0.25rem; font-size:0.8rem; color:var(--brand-blue); font-weight:700; border-bottom:1px solid var(--border); padding-bottom:0.15rem;';
+            h.textContent = key;
+            container.appendChild(h);
+            groups[key].forEach(note => container.appendChild(renderHistoryNote(patientId, note)));
+        });
         section.classList.remove('hidden');
+        if (window.lucide) lucide.createIcons();
     } catch (e) {
         /* silencioso */
     }
+}
+
+function renderHistoryNote(patientId, note) {
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:0.4rem 0; border-left:2px solid var(--border); padding-left:0.5rem; margin-bottom:0.35rem;';
+
+    const meta = document.createElement('div');
+    meta.style.cssText = 'font-size:0.7rem; color:var(--text-muted); display:flex; justify-content:space-between; gap:0.5rem;';
+    const t = document.createElement('span');
+    const timeStr = new Date(note.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    t.textContent = timeStr + ' • ' + (note.author || '') + (note.updatedAt ? ' (editada)' : '');
+    const btnEdit = document.createElement('button');
+    btnEdit.textContent = 'Editar';
+    btnEdit.style.cssText = 'border:none; background:none; color:var(--primary); cursor:pointer; font-size:0.7rem; text-decoration:underline; padding:0;';
+    btnEdit.addEventListener('click', () => startEditHistoryNote(patientId, note, wrap));
+    meta.appendChild(t);
+    meta.appendChild(btnEdit);
+    wrap.appendChild(meta);
+
+    const s = note.structured || {};
+    [['S', s.subjective], ['O', s.objective], ['A', s.assessment], ['P', s.plan]].forEach(([label, val]) => {
+        if (!val) return;
+        const p = document.createElement('p');
+        p.style.cssText = 'margin:0.15rem 0; font-size:0.8rem;';
+        const b = document.createElement('strong');
+        b.textContent = label + ': ';
+        p.appendChild(b);
+        p.appendChild(document.createTextNode(String(val)));
+        wrap.appendChild(p);
+    });
+
+    if (Array.isArray(note.alerts) && note.alerts.length > 0) {
+        const a = document.createElement('p');
+        a.style.cssText = 'margin:0.25rem 0 0; font-size:0.75rem; color:#991b1b;';
+        a.textContent = 'Alertas: ' + note.alerts.join(' | ');
+        wrap.appendChild(a);
+    }
+    return wrap;
+}
+
+function startEditHistoryNote(patientId, note, wrapEl) {
+    wrapEl.innerHTML = '';
+    const header = document.createElement('div');
+    header.style.cssText = 'font-size:0.7rem; color:var(--text-muted); margin-bottom:0.25rem;';
+    header.textContent = 'Editando nota de ' + new Date(note.createdAt).toLocaleString('pt-BR');
+    wrapEl.appendChild(header);
+
+    const s = note.structured || {};
+    const mk = (label, val) => {
+        const lbl = document.createElement('div');
+        lbl.style.cssText = 'font-size:0.7rem; font-weight:700; margin-top:0.25rem;';
+        lbl.textContent = label;
+        const ta = document.createElement('textarea');
+        ta.className = 'np-input';
+        ta.rows = 2;
+        ta.style.width = '100%';
+        ta.value = val || '';
+        wrapEl.appendChild(lbl);
+        wrapEl.appendChild(ta);
+        return ta;
+    };
+    const taS = mk('S (Subjetivo)', s.subjective);
+    const taO = mk('O (Objetivo)', s.objective);
+    const taA = mk('A (Avaliação)', s.assessment);
+    const taP = mk('P (Plano)', s.plan);
+
+    const bar = document.createElement('div');
+    bar.style.cssText = 'margin-top:0.35rem; display:flex; gap:0.5rem;';
+    const btnSave = document.createElement('button');
+    btnSave.className = 'btn btn-primary';
+    btnSave.style.cssText = 'padding:0.3rem 0.6rem; font-size:0.75rem;';
+    btnSave.textContent = 'Salvar alterações';
+    const btnCancel = document.createElement('button');
+    btnCancel.className = 'btn btn-secondary';
+    btnCancel.style.cssText = 'padding:0.3rem 0.6rem; font-size:0.75rem;';
+    btnCancel.textContent = 'Cancelar';
+    btnCancel.addEventListener('click', () => {
+        const fresh = renderHistoryNote(patientId, note);
+        wrapEl.replaceWith(fresh);
+    });
+    btnSave.addEventListener('click', async () => {
+        btnSave.disabled = true;
+        const structured = { subjective: taS.value, objective: taO.value, assessment: taA.value, plan: taP.value };
+        try {
+            const res = await fetch('/api/gateway/notes/' + encodeURIComponent(patientId) + '/' + encodeURIComponent(note.id), {
+                method: 'PUT', headers: authHeaders(), credentials: 'include', body: JSON.stringify({ structured })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'erro');
+            note.structured = (data.note && data.note.structured) || structured;
+            note.updatedAt = (data.note && data.note.updatedAt) || new Date().toISOString();
+            const fresh = renderHistoryNote(patientId, note);
+            wrapEl.replaceWith(fresh);
+            if (window.lucide) lucide.createIcons();
+        } catch (e) {
+            alert('Erro ao salvar edição: ' + (e && e.message ? e.message : e));
+            btnSave.disabled = false;
+        }
+    });
+    bar.appendChild(btnSave);
+    bar.appendChild(btnCancel);
+    wrapEl.appendChild(bar);
 }
 
 // ═══════════════════════════════════════════════════════

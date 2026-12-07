@@ -470,6 +470,32 @@ app.post('/api/gateway/notes', authMiddleware, requireRole(ROLES.MEDICO), async 
     }
 });
 
+// ─── Editar nota existente (gateway) ─────────────────
+app.put('/api/gateway/notes/:patientId/:noteId', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const { patientId, noteId } = req.params;
+        if (!isValidPatientId(patientId)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        if (typeof noteId !== 'string' || !/^[A-Za-z0-9]{1,40}$/.test(noteId)) {
+            return res.status(400).json({ error: 'noteId inválido.' });
+        }
+        const structured = (req.body || {}).structured;
+        if (!structured || typeof structured !== 'object') {
+            return res.status(400).json({ error: 'Nota inválida.' });
+        }
+        const clean = {};
+        ['subjective', 'objective', 'assessment', 'plan'].forEach(k => {
+            clean[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
+        });
+        const resp = await axios.put(`${PEP_BASE_URL}/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`, { structured: clean }, { timeout: 10000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao atualizar nota');
+        return res.status(500).json({ error: 'Erro ao atualizar a nota.' });
+    }
+});
+
 // Serve frontend (web_prof) — assets públicos do app
 app.use(express.static(path.join(__dirname, '..', 'web_prof')));
 
