@@ -6,7 +6,53 @@ const LEFT = 50;
 const RIGHT = 545;
 const WIDTH = RIGHT - LEFT;
 
-async function buildDocumentPdf({ doc, patient, professional, clinic }) {
+// O que o papel pode afirmar sobre a assinatura. Este PoC não tem assinatura digital
+// com validade (ICP-Brasil ou equivalente): o modo "digital" é uma simulação e o PDF
+// tem de dizer isso em cada página. Função pura, coberta por teste.
+function documentStamp(doc) {
+    const sig = doc && doc.signature;
+    if (!sig) {
+        return {
+            state: 'draft',
+            statusLabel: 'Rascunho — não emitido',
+            watermark: 'RASCUNHO — SEM VALIDADE',
+            signatureNote: 'Rascunho. Documento não emitido.'
+        };
+    }
+    if (sig.mode === 'digital') {
+        const when = sig.signedAt ? new Date(sig.signedAt).toLocaleString('pt-BR') : '';
+        return {
+            state: 'simulated',
+            statusLabel: 'Assinatura digital simulada — sem validade jurídica',
+            watermark: 'SIMULAÇÃO — SEM VALIDADE',
+            signatureNote: 'ASSINATURA DIGITAL SIMULADA — SEM VALIDADE JURÍDICA' + (when ? ' • ' + when : '')
+        };
+    }
+    return {
+        state: 'manual',
+        statusLabel: 'Emitido para assinatura manuscrita',
+        watermark: null,
+        signatureNote: 'Válido somente com assinatura manuscrita e carimbo do profissional.'
+    };
+}
+
+// Quem aparece no cabeçalho e na linha de assinatura: quem assinou; se ainda não foi
+// assinado, quem redigiu. Nunca quem está com a sessão aberta baixando o arquivo.
+function professionalFor(doc) {
+    const pick = p => ({
+        name: (p && typeof p.name === 'string') ? p.name : '',
+        crm: (p && typeof p.crm === 'string') ? p.crm : '',
+        specialty: (p && typeof p.specialty === 'string') ? p.specialty : ''
+    });
+    const signer = doc && doc.signature && doc.signature.signer;
+    if (signer && signer.name) return pick(signer);
+    if (doc && doc.authorInfo && doc.authorInfo.name) return pick(doc.authorInfo);
+    return pick({ name: doc && typeof doc.author === 'string' ? doc.author : '' });
+}
+
+async function buildDocumentPdf({ doc, patient, clinic }) {
+    const professional = professionalFor(doc);
+    const stamp = documentStamp(doc);
     const verifyBase = (clinic && clinic.verifyBaseUrl) || 'http://localhost:3000';
     const qrPayload = verifyBase + '/verify/' + doc.id + '#' + String(doc.hash || '').slice(0, 16);
     let qrBuf = null;
@@ -25,19 +71,30 @@ async function buildDocumentPdf({ doc, patient, professional, clinic }) {
     const vias = doc.vias === 2 ? 2 : 1;
     for (let v = 1; v <= vias; v++) {
         if (v > 1) pdf.addPage();
-        renderVia(pdf, { doc, patient, professional, clinic, via: v, vias });
+        renderVia(pdf, { doc, patient, professional, clinic, via: v, vias, stamp });
     }
 
     const range = pdf.bufferedPageRange();
     for (let i = 0; i < range.count; i++) {
         pdf.switchToPage(range.start + i);
+        if (stamp.watermark) renderWatermark(pdf, stamp.watermark);
         renderFooter(pdf, { doc, qrBuf, page: i + 1, total: range.count });
     }
     pdf.end();
     return done;
 }
 
-function renderVia(pdf, { doc, patient, professional, clinic, via, vias }) {
+// Marca diagonal em todas as páginas de documento que não é válido.
+function renderWatermark(pdf, text) {
+    pdf.save();
+    pdf.rotate(-35, { origin: [297, 420] });
+    pdf.font('Helvetica-Bold').fontSize(40).fillColor('#b91c1c').fillOpacity(0.18)
+        .text(text, 0, 400, { width: 595, align: 'center', lineBreak: false });
+    pdf.restore();
+    pdf.fillOpacity(1).fillColor('#000');
+}
+
+function renderVia(pdf, { doc, patient, professional, clinic, via, vias, stamp }) {
     const viacol = '#1E3A5F';
 
     pdf.font('Helvetica-Bold').fontSize(13).fillColor(viacol)
@@ -96,10 +153,8 @@ function renderVia(pdf, { doc, patient, professional, clinic, via, vias }) {
     pdf.font('Helvetica-Bold').fontSize(9).fillColor('#000').text(professional.name || '', 130, sigY + 3, { width: 300, align: 'center' });
     pdf.font('Helvetica').fontSize(8).fillColor('#333')
         .text([professional.crm, professional.specialty].filter(Boolean).join('  •  '), 130, sigY + 15, { width: 300, align: 'center' });
-    if (doc.signature && doc.signature.mode === 'digital') {
-        pdf.font('Helvetica-Oblique').fontSize(7).fillColor('#0a7')
-            .text('Assinado digitalmente • ' + (doc.signature.signedAt ? new Date(doc.signature.signedAt).toLocaleString('pt-BR') : '') + ' • ' + (doc.signature.tx_hash || ''), 130, sigY + 26, { width: 300, align: 'center' });
-    }
+    pdf.font('Helvetica-Bold').fontSize(7).fillColor(stamp.state === 'manual' ? '#333' : '#b91c1c')
+        .text(stamp.signatureNote, 80, sigY + 27, { width: 400, align: 'center' });
     pdf.fillColor('#000');
 }
 
@@ -115,8 +170,11 @@ function renderBody(pdf, doc) {
         pdf.moveDown(0.35);
     };
 
-    if (['receituario_simples', 'receita_controle_especial', 'notificacao_A', 'notificacao_B', 'receita_antimicrobiano', 'prescricao'].includes(type)) {
-        const items = Array.isArray(f.items) ? f.items : [];
+    // Lista vinda de registro antigo pode trazer item nulo: filtra em vez de quebrar o PDF.
+    const objs = v => (Array.isArray(v) ? v.filter(it => it && typeof it === 'object') : []);
+
+    if (['receituario_simples', 'receita_controle_especial', 'receita_antimicrobiano', 'prescricao'].includes(type)) {
+        const items = objs(f.items);
         items.forEach((it, i) => {
             pdf.font('Helvetica-Bold').text((i + 1) + ') ' + (it.medicamento || ''));
             pdf.font('Helvetica');
@@ -150,7 +208,7 @@ function renderBody(pdf, doc) {
     }
 
     if (type === 'pedido_exames') {
-        const exames = Array.isArray(f.exames) ? f.exames : [];
+        const exames = objs(f.exames);
         exames.forEach((ex, i) => {
             pdf.font('Helvetica-Bold').text((i + 1) + ') ' + (ex.nome || ''));
             pdf.font('Helvetica');
@@ -176,11 +234,16 @@ function renderBody(pdf, doc) {
 
 function renderFooter(pdf, { doc, qrBuf, page, total }) {
     const y = pdf.page.height - 45;
+    // O rodapé fica abaixo da margem inferior. Sem zerar a margem, o pdfkit abre uma
+    // página em branco a cada linha escrita ali (um documento de 1 via saía com 3 páginas).
+    const savedBottom = pdf.page.margins.bottom;
+    pdf.page.margins.bottom = 0;
     pdf.font('Helvetica').fontSize(7).fillColor('#666');
-    pdf.text('Documento gerado eletronicamente • ' + (doc.seqLabel || '') + ' • Hash: ' + String(doc.hash || '').slice(0, 16), LEFT, y, { width: 380 });
-    pdf.text('Página ' + page + ' de ' + total, 380, y + 9, { width: 110, align: 'right' });
+    pdf.text('Sistema de demonstração • ' + (doc.seqLabel || '') + ' • Hash: ' + String(doc.hash || '').slice(0, 16), LEFT, y, { width: 380, lineBreak: false });
+    pdf.text('Página ' + page + ' de ' + total, 380, y + 9, { width: 110, align: 'right', lineBreak: false });
     if (qrBuf) { try { pdf.image(qrBuf, 505, y - 10, { width: 36 }); } catch (e) { /* ignore */ } }
+    pdf.page.margins.bottom = savedBottom;
     pdf.fillColor('#000');
 }
 
-module.exports = { buildDocumentPdf };
+module.exports = { buildDocumentPdf, documentStamp, professionalFor };

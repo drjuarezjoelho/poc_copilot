@@ -60,6 +60,9 @@ Ativas apenas quando `ALLOW_DEMO_USERS=true` (padrão). **Em produção:** `ALLO
 # Prontuário (checagem de alergia por regra, histórico de edição)
 cd pep_svc && npm ci && npm test
 
+# Gateway (o que o PDF afirma sobre a assinatura, e de quem é o nome impresso)
+cd api_gw && npm ci && npm test
+
 # Copilot (contrato de falha da IA) — não chama a Claude API nem o PEP
 cd clin_copilot_svc && pip install -r requirements.txt && python -m unittest -v
 ```
@@ -71,3 +74,15 @@ cd clin_copilot_svc && pip install -r requirements.txt && python -m unittest -v
 - **Interação medicamentosa:** **não** há regra. Só a IA olha; sem IA, a tela diz "NÃO verificadas".
 - **Falha da IA:** nunca vira resumo, sugestão ou plano fabricado. A resposta traz `ai_status` e a tela mostra o aviso.
 - **Edição de nota:** nenhuma versão é apagada; cada edição guarda a anterior, com autor e horário.
+
+### Documentos em PDF — o que o papel afirma
+
+- **Não há assinatura digital com validade.** O modo "digital" é simulação: o PDF sai com marca d'água
+  "SIMULAÇÃO — SEM VALIDADE" e a linha "ASSINATURA DIGITAL SIMULADA — SEM VALIDADE JURÍDICA". Rascunho sai
+  com marca de rascunho. O modo manual imprime só a linha para assinar à mão.
+- **O nome impresso é o de quem redigiu e assinou**, gravado no documento — não o de quem baixa o PDF.
+  Só o autor assina; documento emitido não é reassinado nem editado.
+- **Receita passa pela mesma regra de alergia das notas.** Com alerta, a emissão exige ciência explícita,
+  que fica registrada na assinatura.
+- **Notificação de Receita A e B não são geradas:** são formulários oficiais, de numeração controlada.
+- **A página do QR não comprova autenticidade** — mostra o registro deste sistema de demonstração, e diz isso.

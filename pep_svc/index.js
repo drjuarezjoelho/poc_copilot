@@ -55,8 +55,6 @@ if (!documentStore.docs) documentStore.docs = {};
 const DOCUMENT_TYPES = {
     receituario_simples: 'Receituário',
     receita_controle_especial: 'Receita de Controle Especial',
-    notificacao_A: 'Notificação de Receita A',
-    notificacao_B: 'Notificação de Receita B',
     receita_antimicrobiano: 'Receita de Antimicrobiano',
     atestado: 'Atestado Médico',
     declaracao_comparecimento: 'Declaração de Comparecimento',
@@ -67,13 +65,76 @@ const DOCUMENT_TYPES = {
     laudo: 'Laudo Médico',
     sumario_alta: 'Sumário de Alta'
 };
+// Notificação de Receita A e B ficam DE FORA de propósito: são formulários oficiais,
+// com numeração controlada pela autoridade sanitária. Um PDF com numeração própria
+// teria aparência de notificação sem ser uma.
 
 const DOC_PREFIX = {
-    receituario_simples: 'REC', receita_controle_especial: 'RCE', notificacao_A: 'NRA',
-    notificacao_B: 'NRB', receita_antimicrobiano: 'RAM', atestado: 'ATE',
+    receituario_simples: 'REC', receita_controle_especial: 'RCE',
+    receita_antimicrobiano: 'RAM', atestado: 'ATE',
     declaracao_comparecimento: 'DCL', relatorio: 'REL', prescricao: 'PRE',
     internacao: 'INT', pedido_exames: 'EXA', laudo: 'LAU', sumario_alta: 'SUM'
 };
+
+const PRESCRIPTION_TYPES = ['receituario_simples', 'receita_controle_especial', 'receita_antimicrobiano', 'prescricao'];
+
+// Estados: rascunho -> emitido (assinatura à mão, no papel) | assinado_simulado.
+// Não existe estado "assinado": este PoC não tem assinatura digital com validade.
+const STATUS_DRAFT = 'rascunho';
+const STATUS_ISSUED_MANUAL = 'emitido';
+const STATUS_SIGNED_SIMULATED = 'assinado_simulado';
+
+// Campos chegam do cliente: só texto e listas de objetos de texto, com limites.
+function cleanFields(fields) {
+    const out = {};
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return out;
+    const str = (v, max) => (typeof v === 'string' || typeof v === 'number') ? String(v).slice(0, max) : '';
+    Object.keys(fields).slice(0, 40).forEach(k => {
+        if (!/^[A-Za-z0-9_]{1,40}$/.test(k)) return;
+        const v = fields[k];
+        if (Array.isArray(v)) {
+            out[k] = v.filter(it => it && typeof it === 'object' && !Array.isArray(it)).slice(0, 60).map(it => {
+                const o = {};
+                Object.keys(it).slice(0, 12).forEach(ik => {
+                    if (/^[A-Za-z0-9_]{1,40}$/.test(ik)) o[ik] = str(it[ik], 500);
+                });
+                return o;
+            });
+        } else {
+            const sv = str(v, 20000);
+            if (sv) out[k] = sv;
+        }
+    });
+    return out;
+}
+
+// Texto que descreve o que está sendo prescrito — é isto que a regra de alergia confere.
+// Observações ficam de fora: é onde se escreve "alérgico a X", o que dispararia sempre.
+function prescribedText(type, fields) {
+    const parts = [];
+    if (PRESCRIPTION_TYPES.includes(type)) {
+        (Array.isArray(fields.items) ? fields.items : []).forEach(it => {
+            parts.push(it.medicamento || '', it.apresentacao || '');
+        });
+        parts.push(fields.texto || '');
+    }
+    if (type === 'sumario_alta') parts.push(fields.medicacoes || '');
+    return parts.filter(Boolean).join('\n');
+}
+
+// Mesma regra determinística usada nas notas (safety.js). Documento que não prescreve
+// nada fica marcado como "não se aplica", em vez de "conferido".
+function documentSafety(patientId, type, fields) {
+    const text = prescribedText(type, fields);
+    if (!PRESCRIPTION_TYPES.includes(type) && type !== 'sumario_alta') {
+        return { ruleAlerts: [], safety: { allergyCheck: 'not_applicable', allergyCheckReason: 'Documento sem prescrição.', interactionCheck: 'not_done_by_rule' } };
+    }
+    return safetyFor(patientId, text);
+}
+
+function docHashInput(doc) {
+    return { id: doc.id, seq: doc.seq, type: doc.type, patientId: doc.patient_id, fields: doc.fields, createdAt: doc.createdAt, signature: doc.signature || null };
+}
 
 function sha256(obj) {
     return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex');
@@ -314,17 +375,28 @@ app.put('/api/patients/:id/notes/:noteId', (req, res) => {
 });
 
 // ─── Documentos clínicos ─────────────────────────────
+function professionalFrom(body) {
+  const p = (body && body.professional) || {};
+  const s = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  return { id: s(p.id, 64), name: s(p.name, 120), crm: s(p.crm, 60), specialty: s(p.specialty, 80) };
+}
+
 app.post('/api/patients/:id/documents', (req, res) => {
   const patientId = req.params.id;
   if (!PATIENT_ID_RE.test(patientId)) return res.status(400).json({ error: 'Paciente inválido.' });
   const patient = getPatient(patientId);
   if (!patient) return res.status(404).json({ error: 'Paciente não encontrado.' });
 
-  const { type, fields, vias, author } = req.body || {};
-  if (typeof type !== 'string' || !DOCUMENT_TYPES[type]) {
+  const { type, fields, vias } = req.body || {};
+  if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(DOCUMENT_TYPES, type)) {
     return res.status(400).json({ error: 'Tipo de documento inválido.' });
   }
-  const safeFields = (fields && typeof fields === 'object') ? fields : {};
+  const author = professionalFrom(req.body);
+  if (!author.id || !author.name) {
+    return res.status(400).json({ error: 'Documento sem autor identificado.' });
+  }
+  const safeFields = cleanFields(fields);
+  const checked = documentSafety(patientId, type, safeFields);
   documentStore.counter += 1;
   const seq = documentStore.counter;
   const id = 'doc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -334,11 +406,15 @@ app.post('/api/patients/:id/documents', (req, res) => {
     typeLabel: DOCUMENT_TYPES[type],
     fields: safeFields,
     vias: vias === 2 ? 2 : 1,
-    status: 'rascunho',
-    author: typeof author === 'string' ? author.slice(0, 120) : '',
-    createdAt, updatedAt: createdAt, signature: null,
-    hash: sha256({ id, seq, type, patientId, fields: safeFields, createdAt })
+    status: STATUS_DRAFT,
+    // Quem redigiu: é este profissional que vai no cabeçalho do PDF, não quem o imprime.
+    author: author.name,
+    authorInfo: author,
+    ruleAlerts: checked.ruleAlerts,
+    safety: checked.safety,
+    createdAt, updatedAt: createdAt, signature: null
   };
+  doc.hash = sha256(docHashInput(doc));
   documentStore.docs[id] = doc;
   persistDocuments();
   return res.status(201).json({ ok: true, document: doc });
@@ -362,12 +438,15 @@ app.get('/api/documents/:docId', (req, res) => {
 app.put('/api/documents/:docId', (req, res) => {
   const doc = documentStore.docs[req.params.docId];
   if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
-  if (doc.status === 'assinado') return res.status(409).json({ error: 'Documento assinado não pode ser editado.' });
+  if (doc.status !== STATUS_DRAFT) return res.status(409).json({ error: 'Documento emitido não pode ser editado.' });
   const { fields, vias } = req.body || {};
-  if (fields && typeof fields === 'object') doc.fields = fields;
+  if (fields && typeof fields === 'object') doc.fields = cleanFields(fields);
   if (vias === 1 || vias === 2) doc.vias = vias;
+  const checked = documentSafety(doc.patient_id, doc.type, doc.fields);
+  doc.ruleAlerts = checked.ruleAlerts;
+  doc.safety = checked.safety;
   doc.updatedAt = new Date().toISOString();
-  doc.hash = sha256({ id: doc.id, seq: doc.seq, type: doc.type, patientId: doc.patient_id, fields: doc.fields, createdAt: doc.createdAt });
+  doc.hash = sha256(docHashInput(doc));
   persistDocuments();
   return res.json({ ok: true, document: doc });
 });
@@ -375,17 +454,51 @@ app.put('/api/documents/:docId', (req, res) => {
 app.post('/api/documents/:docId/sign', (req, res) => {
   const doc = documentStore.docs[req.params.docId];
   if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
-  const { mode, provider } = req.body || {};
+
+  // Emitido uma vez, não se emite de novo: a assinatura não pode ser trocada depois.
+  if (doc.status !== STATUS_DRAFT) {
+    return res.status(409).json({ error: 'Documento já emitido. Não pode ser assinado de novo.', code: 'ALREADY_ISSUED' });
+  }
+
+  const signer = professionalFrom(req.body);
+  if (!signer.id || !signer.name) {
+    return res.status(400).json({ error: 'Assinatura sem signatário identificado.' });
+  }
+  // Só assina quem redigiu. Documento antigo, sem autor registrado, não pode ser emitido.
+  const authorId = doc.authorInfo && doc.authorInfo.id;
+  if (!authorId || authorId !== signer.id) {
+    return res.status(403).json({ error: 'Só o profissional que redigiu o documento pode assiná-lo.', code: 'NOT_AUTHOR' });
+  }
+
+  // A checagem de alergia é refeita agora, sobre o que vai ser emitido.
+  const checked = documentSafety(doc.patient_id, doc.type, doc.fields || {});
+  doc.ruleAlerts = checked.ruleAlerts;
+  doc.safety = checked.safety;
+  const { mode, acknowledgeAlerts } = req.body || {};
+  if (checked.ruleAlerts.length > 0 && acknowledgeAlerts !== true) {
+    persistDocuments();
+    return res.status(409).json({
+      error: 'Há alerta de alergia neste documento. Confirme que está ciente para emitir.',
+      code: 'ALLERGY_ALERT',
+      ruleAlerts: checked.ruleAlerts
+    });
+  }
+
   const signMode = mode === 'digital' ? 'digital' : 'manual';
-  doc.status = 'assinado';
+  const signedAt = new Date().toISOString();
+  doc.status = signMode === 'digital' ? STATUS_SIGNED_SIMULATED : STATUS_ISSUED_MANUAL;
   doc.signature = {
     mode: signMode,
-    provider: typeof provider === 'string' ? provider.slice(0, 40) : (signMode === 'digital' ? 'simulado' : 'manuscrita'),
-    signedAt: new Date().toISOString(),
-    tx_hash: 'SIG-' + Date.now().toString(16) + Math.random().toString(36).slice(2, 8)
+    // O provedor é decidido AQUI. O cliente não escolhe o que o documento afirma.
+    provider: signMode === 'digital' ? 'simulado' : 'manuscrita',
+    simulated: signMode === 'digital',
+    signer,
+    signedAt,
+    acknowledgedAlerts: checked.ruleAlerts.length > 0 ? checked.ruleAlerts : [],
+    tx_hash: (signMode === 'digital' ? 'SIMULADO-' : 'EMITIDO-') + Date.now().toString(16) + Math.random().toString(36).slice(2, 8)
   };
-  doc.updatedAt = doc.signature.signedAt;
-  doc.hash = sha256({ id: doc.id, seq: doc.seq, type: doc.type, patientId: doc.patient_id, fields: doc.fields, createdAt: doc.createdAt, signature: doc.signature });
+  doc.updatedAt = signedAt;
+  doc.hash = sha256(docHashInput(doc));
   persistDocuments();
   return res.json({ ok: true, document: doc });
 });

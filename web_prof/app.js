@@ -960,8 +960,6 @@ async function saveNewPatient() {
 const DOC_TYPES_LIST = [
     ['receituario_simples', 'Receituário'],
     ['receita_controle_especial', 'Receita de Controle Especial'],
-    ['notificacao_A', 'Notificação de Receita A'],
-    ['notificacao_B', 'Notificação de Receita B'],
     ['receita_antimicrobiano', 'Receita de Antimicrobiano'],
     ['atestado', 'Atestado Médico'],
     ['declaracao_comparecimento', 'Declaração de Comparecimento'],
@@ -972,7 +970,7 @@ const DOC_TYPES_LIST = [
     ['laudo', 'Laudo Médico'],
     ['sumario_alta', 'Sumário de Alta']
 ];
-const PRESCRIPTION_TYPES = ['receituario_simples', 'receita_controle_especial', 'notificacao_A', 'notificacao_B', 'receita_antimicrobiano', 'prescricao'];
+const PRESCRIPTION_TYPES = ['receituario_simples', 'receita_controle_especial', 'receita_antimicrobiano', 'prescricao'];
 const TWO_VIA_TYPES = ['receita_controle_especial', 'receita_antimicrobiano'];
 const DOC_FIELD_SPEC = {
     atestado: [{ id: 'dias', label: 'Dias de afastamento', kind: 'number' }, { id: 'finalidade', label: 'Finalidade', kind: 'text' }, { id: 'cid', label: 'CID (somente com consentimento)', kind: 'text' }, { id: 'texto', label: 'Texto adicional', kind: 'textarea' }],
@@ -1061,6 +1059,38 @@ function collectDocFields(type) {
     return fields;
 }
 
+const DOC_STATUS_LABEL = {
+    rascunho: 'rascunho',
+    emitido: 'emitido (assinatura à mão)',
+    assinado_simulado: 'assinatura simulada — sem validade',
+    assinado: 'registro antigo'
+};
+
+// Pede a assinatura. Se o prontuário recusar por alerta de alergia (409), mostra os
+// alertas e só reenvia com o reconhecimento explícito do médico.
+async function requestSignature(docId, mode) {
+    const send = async (acknowledgeAlerts) => {
+        const res = await fetch('/api/gateway/documents/' + encodeURIComponent(docId) + '/sign', {
+            method: 'POST', headers: authHeaders(), credentials: 'include',
+            body: JSON.stringify({ mode, acknowledgeAlerts })
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) { /* resposta sem corpo */ }
+        return { res, data };
+    };
+    let { res, data } = await send(false);
+    if (res.status === 409 && data.code === 'ALLERGY_ALERT') {
+        const alerts = Array.isArray(data.ruleAlerts) ? data.ruleAlerts : [];
+        const NL = String.fromCharCode(10);
+        const ok = confirm('ALERTA DE ALERGIA (regra do prontuário):' + NL + NL + alerts.join(NL) +
+            NL + NL + 'Emitir mesmo assim? A decisão fica registrada no documento, em seu nome.');
+        if (!ok) return { cancelled: true };
+        ({ res, data } = await send(true));
+    }
+    if (!res.ok) throw new Error(data.error || 'Erro ao assinar o documento.');
+    return { document: data.document };
+}
+
 async function generateDocument(sign) {
     if (!currentPatientId) { alert('Selecione um paciente.'); return; }
     const type = document.getElementById('doc-type').value;
@@ -1077,17 +1107,23 @@ async function generateDocument(sign) {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'erro');
         let doc = data.document;
+        const alerts = Array.isArray(doc.ruleAlerts) ? doc.ruleAlerts : [];
+        let msg = 'Rascunho salvo.';
         if (sign) {
-            const sres = await fetch('/api/gateway/documents/' + encodeURIComponent(doc.id) + '/sign', {
-                method: 'POST', headers: authHeaders(), credentials: 'include',
-                body: JSON.stringify({ mode: signMode, provider: signMode === 'digital' ? 'simulado' : 'manuscrita' })
-            });
-            const sdata = await sres.json();
-            if (!sres.ok) throw new Error(sdata.error || 'erro ao assinar');
-            doc = sdata.document;
+            const signed = await requestSignature(doc.id, signMode);
+            if (signed.cancelled) {
+                msg = 'Rascunho salvo. Emissão cancelada por alerta de alergia.';
+            } else {
+                doc = signed.document;
+                msg = signMode === 'digital'
+                    ? 'Documento gerado com assinatura SIMULADA — sem validade.'
+                    : 'Documento emitido para assinatura à mão.';
+            }
+        } else if (alerts.length) {
+            msg = 'Rascunho salvo. ALERTA DE ALERGIA: ' + alerts.join(' | ');
         }
         window.open('/api/gateway/documents/' + encodeURIComponent(doc.id) + '/pdf', '_blank');
-        if (status) status.textContent = sign ? 'Documento gerado e assinado.' : 'Rascunho salvo.';
+        if (status) status.textContent = msg;
         loadDocuments(currentPatientId);
     } catch (e) {
         if (status) status.textContent = '';
@@ -1110,7 +1146,9 @@ async function loadDocuments(patientId) {
             const row = document.createElement('div');
             row.style.cssText = 'display:flex; justify-content:space-between; gap:0.5rem; padding:0.3rem 0; border-bottom:1px solid var(--border);';
             const info = document.createElement('span');
-            info.textContent = (d.seqLabel || '') + ' • ' + (d.typeLabel || d.type) + ' • ' + new Date(d.createdAt).toLocaleString('pt-BR') + ' • ' + d.status;
+            info.textContent = (d.seqLabel || '') + ' • ' + (d.typeLabel || d.type) + ' • ' + new Date(d.createdAt).toLocaleString('pt-BR') + ' • ' + (DOC_STATUS_LABEL[d.status] || d.status) +
+                (Array.isArray(d.ruleAlerts) && d.ruleAlerts.length ? ' • ALERTA DE ALERGIA' : '');
+            if (Array.isArray(d.ruleAlerts) && d.ruleAlerts.length) { info.style.color = '#991b1b'; info.title = d.ruleAlerts.join(' | '); }
             const actions = document.createElement('span');
             const pdfBtn = document.createElement('button');
             pdfBtn.className = 'btn btn-secondary';
@@ -1118,7 +1156,7 @@ async function loadDocuments(patientId) {
             pdfBtn.textContent = 'Ver PDF';
             pdfBtn.addEventListener('click', () => window.open('/api/gateway/documents/' + encodeURIComponent(d.id) + '/pdf', '_blank'));
             actions.appendChild(pdfBtn);
-            if (d.status !== 'assinado') {
+            if (d.status === 'rascunho') {
                 const signBtn = document.createElement('button');
                 signBtn.className = 'btn btn-primary';
                 signBtn.style.cssText = 'padding:0.2rem 0.5rem; font-size:0.72rem; margin-left:0.3rem;';
@@ -1135,13 +1173,9 @@ async function loadDocuments(patientId) {
 
 async function signDocument(docId) {
     try {
-        const res = await fetch('/api/gateway/documents/' + encodeURIComponent(docId) + '/sign', {
-            method: 'POST', headers: authHeaders(), credentials: 'include',
-            body: JSON.stringify({ mode: 'manual', provider: 'manuscrita' })
-        });
-        if (!res.ok) throw new Error('erro');
-        loadDocuments(currentPatientId);
-    } catch (e) { alert('Erro ao assinar o documento.'); }
+        const signed = await requestSignature(docId, 'manual');
+        if (!signed.cancelled) loadDocuments(currentPatientId);
+    } catch (e) { alert(e && e.message ? e.message : 'Erro ao assinar o documento.'); }
 }
 
 function renderVoiceAlerts(alerts, ruleAlerts, safety) {

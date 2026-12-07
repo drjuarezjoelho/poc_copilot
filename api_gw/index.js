@@ -11,7 +11,7 @@ const sharp = require('sharp');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const cookieParser = require('cookie-parser');
-const { buildDocumentPdf } = require('./pdf_docs');
+const { buildDocumentPdf, documentStamp } = require('./pdf_docs');
 const {
     authenticate,
     authMiddleware,
@@ -512,6 +512,30 @@ app.put('/api/gateway/notes/:patientId/:noteId', authMiddleware, requireRole(ROL
 });
 
 // ═══ Documentos clínicos ═══════════════════════════════
+// Quem redige e quem assina é sempre o usuário do token — nunca um campo do corpo.
+function professionalOf(user) {
+    return {
+        id: String(user.sub || ''),
+        name: user.name || '',
+        crm: user.crm || '',
+        specialty: user.specialty || ''
+    };
+}
+
+function escapeHtml(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Recusa do prontuário (400/403/404/409) chega ao cliente como recusa, não como erro 500.
+function relayPepRefusal(error, res) {
+    const r = error && error.response;
+    if (r && [400, 403, 404, 409].includes(r.status) && r.data && typeof r.data === 'object') {
+        res.status(r.status).json(r.data);
+        return true;
+    }
+    return false;
+}
+
 app.post('/api/gateway/documents', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
         const { patient_id, type, fields, vias } = req.body || {};
@@ -525,11 +549,12 @@ app.post('/api/gateway/documents', authMiddleware, requireRole(ROLES.MEDICO), as
             type,
             fields: (fields && typeof fields === 'object') ? fields : {},
             vias: vias === 2 ? 2 : 1,
-            author: req.user.name
+            professional: professionalOf(req.user)
         };
         const resp = await axios.post(`${PEP_BASE_URL}/patients/${encodeURIComponent(patient_id)}/documents`, payload, { timeout: 10000 });
         return res.status(201).json(resp.data);
     } catch (error) {
+        if (relayPepRefusal(error, res)) return;
         console.error('[API_GW] Erro ao criar documento');
         return res.status(500).json({ error: 'Erro ao criar o documento.' });
     }
@@ -555,10 +580,18 @@ app.post('/api/gateway/documents/:docId/sign', authMiddleware, requireRole(ROLES
         if (!/^[A-Za-z0-9]{1,40}$/.test(docId)) {
             return res.status(400).json({ error: 'docId inválido.' });
         }
-        const { mode, provider } = req.body || {};
-        const resp = await axios.post(`${PEP_BASE_URL}/documents/${encodeURIComponent(docId)}/sign`, { mode, provider }, { timeout: 10000 });
+        const { mode, acknowledgeAlerts } = req.body || {};
+        // "provider" não é repassado: o que o documento afirma sobre a assinatura é
+        // decidido pelo prontuário, não pelo navegador.
+        const payload = {
+            mode: mode === 'digital' ? 'digital' : 'manual',
+            acknowledgeAlerts: acknowledgeAlerts === true,
+            professional: professionalOf(req.user)
+        };
+        const resp = await axios.post(`${PEP_BASE_URL}/documents/${encodeURIComponent(docId)}/sign`, payload, { timeout: 10000 });
         return res.json(resp.data);
     } catch (error) {
+        if (relayPepRefusal(error, res)) return;
         console.error('[API_GW] Erro ao assinar documento');
         return res.status(500).json({ error: 'Erro ao assinar o documento.' });
     }
@@ -580,32 +613,41 @@ app.get('/api/gateway/documents/:docId/pdf', ...phiContentGuard, async (req, res
             patient = presp.data;
         } catch (_) { /* segue sem dados extras do paciente */ }
 
-        const professional = { name: req.user.name, crm: req.user.crm, specialty: req.user.specialty };
-        const buf = await buildDocumentPdf({ doc, patient, professional, clinic: CLINIC });
+        // O profissional impresso sai do próprio documento (quem assinou; senão, quem redigiu).
+        // Quem está baixando o PDF não entra nele.
+        const buf = await buildDocumentPdf({ doc, patient, clinic: CLINIC });
 
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename="${(doc.seqLabel || doc.id)}.pdf"`);
+        res.setHeader('Content-Disposition', `inline; filename="${String(doc.seqLabel || doc.id).replace(/[^A-Za-z0-9._-]/g, '_')}.pdf"`);
         return res.send(buf);
     } catch (error) {
+        if (error && error.response && error.response.status === 404) {
+            return res.status(404).json({ error: 'Documento não encontrado.' });
+        }
         console.error('[API_GW] Erro ao gerar PDF');
         return res.status(500).json({ error: 'Erro ao gerar o PDF.' });
     }
 });
 
-// Verificação de autenticidade (destino do QR)
+// Destino do QR. Esta página NÃO verifica autenticidade: só mostra o que está registrado
+// neste sistema de demonstração, e diz isso.
 app.get('/verify/:docId', async (req, res) => {
     try {
+        if (!/^[A-Za-z0-9]{1,40}$/.test(req.params.docId)) {
+            return res.status(404).type('text/plain').send('Documento não encontrado.');
+        }
         const dresp = await axios.get(`${PEP_BASE_URL}/documents/${encodeURIComponent(req.params.docId)}`, { timeout: 8000 });
         const doc = dresp.data && dresp.data.document;
         if (!doc) return res.status(404).type('text/plain').send('Documento não encontrado.');
-        const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Verificação de documento</title></head>
+        const st = documentStamp(doc);
+        const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Registro de documento</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color:#0f172a">
-<h2 style="color:#1E3A5F">Verificação de documento</h2>
-<p><strong>${doc.typeLabel || doc.type}</strong> — ${doc.seqLabel || doc.id}</p>
-<p>Status: <strong>${doc.status}</strong></p>
-<p>Emitido em: ${new Date(doc.createdAt).toLocaleString('pt-BR')}</p>
-<p style="word-break:break-all;font-size:.85rem;color:#475569">Hash: ${doc.hash}</p>
-<p style="font-size:.8rem;color:#94a3b8">Documento gerado eletronicamente.</p>
+<h2 style="color:#1E3A5F">Registro de documento</h2>
+<p style="border:2px solid #b91c1c;color:#b91c1c;padding:.6rem .8rem;font-weight:700">Sistema de demonstração. Esta página não comprova autenticidade nem validade jurídica do documento.</p>
+<p><strong>${escapeHtml(doc.typeLabel || doc.type)}</strong> — ${escapeHtml(doc.seqLabel || doc.id)}</p>
+<p>Situação: <strong>${escapeHtml(st.statusLabel)}</strong></p>
+<p>Registrado em: ${escapeHtml(new Date(doc.createdAt).toLocaleString('pt-BR'))}</p>
+<p style="word-break:break-all;font-size:.85rem;color:#475569">Hash do registro: ${escapeHtml(doc.hash)}</p>
 </body></html>`;
         return res.type('html').send(html);
     } catch (_) {
