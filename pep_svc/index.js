@@ -5,6 +5,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const express = require('express');
 const cors = require('cors');
 const seedData = require('./mockData');
+const { checkAllergies } = require('./safety');
 
 const app = express();
 const PORT = process.env.PEP_PORT || 3001;
@@ -24,7 +25,7 @@ app.use(express.json({ limit: '256kb' }));
 const PATIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 // ─── Diretório de dados ──────────────────────────────
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.PEP_DATA_DIR || path.join(__dirname, 'data');
 const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
 const PATIENTS_FILE = path.join(DATA_DIR, 'patients.json');
 
@@ -134,6 +135,35 @@ app.get('/api/patients/:id/context', (req, res) => {
   setTimeout(() => res.json(payload), 200);
 });
 
+// ─── Checagem determinística de alergia ──────────────
+// Resultado gravado junto da nota e recalculado a cada edição. Não depende da IA.
+function safetyFor(patientId, planText) {
+  const r = checkAllergies(getPatient(patientId), planText || '');
+  return {
+    ruleAlerts: r.alerts.map(a => a.message),
+    safety: {
+      allergyCheck: r.checked ? 'done' : 'not_done',
+      allergyCheckReason: r.reason,
+      allergiesOnRecord: r.allergiesOnRecord,
+      interactionCheck: 'not_done_by_rule',
+      checkedAt: new Date().toISOString()
+    }
+  };
+}
+
+// Usada pelo copilot ao estruturar a ditação, antes de a nota existir.
+app.post('/api/patients/:id/safety-check', (req, res) => {
+  const patientId = req.params.id;
+  if (!PATIENT_ID_RE.test(patientId)) {
+    return res.status(400).json({ error: "Identificador de paciente inválido." });
+  }
+  const text = (req.body || {}).text;
+  if (typeof text !== 'string' || text.length > 40000) {
+    return res.status(400).json({ error: "Texto inválido." });
+  }
+  return res.json(safetyFor(patientId, text));
+});
+
 // ─── Listar notas salvas ─────────────────────────────
 app.get('/api/patients/:id/notes', (req, res) => {
   const patientId = req.params.id;
@@ -160,13 +190,20 @@ app.post('/api/patients/:id/notes', (req, res) => {
     cleanStructured[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
   });
 
+  const checked = safetyFor(patientId, cleanStructured.plan);
   const note = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    version: 1,
     createdAt: new Date().toISOString(),
     author: typeof author === 'string' ? author.slice(0, 120) : 'medico',
     structured: cleanStructured,
     suggestions: Array.isArray(suggestions) ? suggestions.slice(0, 50) : [],
-    alerts: Array.isArray(alerts) ? alerts.slice(0, 20) : []
+    // alerts = o que a IA disse na estruturação (enviado pelo cliente; informativo).
+    // ruleAlerts = checagem determinística feita AQUI, sobre o plano efetivamente salvo.
+    alerts: Array.isArray(alerts) ? alerts.filter(a => typeof a === 'string').map(a => a.slice(0, 1000)).slice(0, 20) : [],
+    ruleAlerts: checked.ruleAlerts,
+    safety: checked.safety,
+    history: []
   };
 
   if (!notesByPatient[patientId]) notesByPatient[patientId] = [];
@@ -188,17 +225,51 @@ app.put('/api/patients/:id/notes/:noteId', (req, res) => {
   if (idx === -1) {
     return res.status(404).json({ error: "Nota não encontrada." });
   }
-  const { structured } = req.body || {};
+  const { structured, author } = req.body || {};
   if (!structured || typeof structured !== 'object') {
     return res.status(400).json({ error: "Nota inválida." });
+  }
+  if (typeof author !== 'string' || !author.trim()) {
+    return res.status(400).json({ error: "Edição sem autor identificado." });
   }
   const cleanStructured = {};
   ['subjective', 'objective', 'assessment', 'plan'].forEach(k => {
     cleanStructured[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
   });
-  list[idx] = Object.assign({}, list[idx], {
+
+  const prev = list[idx];
+  const prevStructured = prev.structured || {};
+  const unchanged = ['subjective', 'objective', 'assessment', 'plan']
+    .every(k => (prevStructured[k] || '') === cleanStructured[k]);
+  if (unchanged) {
+    return res.json({ ok: true, unchanged: true, note: prev });
+  }
+
+  // A versão anterior NUNCA é descartada: vai inteira para o histórico, com quem a
+  // escreveu e quando. Os alertas de regra são recalculados sobre o plano novo.
+  const prevVersion = prev.version || 1;
+  const history = Array.isArray(prev.history) ? prev.history.slice() : [];
+  history.push({
+    version: prevVersion,
+    structured: prevStructured,
+    alerts: prev.alerts || [],
+    ruleAlerts: prev.ruleAlerts || [],
+    safety: prev.safety || null,
+    author: prev.updatedBy || prev.author || '',
+    savedAt: prev.updatedAt || prev.createdAt || null
+  });
+
+  const checked = safetyFor(patientId, cleanStructured.plan);
+  list[idx] = Object.assign({}, prev, {
+    version: prevVersion + 1,
     structured: cleanStructured,
-    updatedAt: new Date().toISOString()
+    ruleAlerts: checked.ruleAlerts,
+    safety: checked.safety,
+    // Os alertas da IA referem-se à versão original; após edição ficam marcados.
+    aiAlertsStale: true,
+    history,
+    updatedAt: new Date().toISOString(),
+    updatedBy: author.trim().slice(0, 120)
   });
   notesByPatient[patientId] = list;
   writeJson(NOTES_FILE, notesByPatient);
@@ -212,6 +283,10 @@ app.use((err, req, res, next) => {
   return res.status(500).json({ error: 'Erro interno.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`[PEP_SVC] Mock Prontuário Eletrônico rodando na porta ${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`[PEP_SVC] Mock Prontuário Eletrônico rodando na porta ${PORT}`);
+  });
+}
+
+module.exports = app;

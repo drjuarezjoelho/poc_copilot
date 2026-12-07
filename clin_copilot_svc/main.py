@@ -14,19 +14,38 @@ app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB por requisição
 
 # Configurações
 PEP_SERVICE_URL = os.getenv("PEP_SERVICE_URL", "http://localhost:3001/api/patients/{id}/context")
+# Checagem determinística de alergia mora no PEP (uma implementação só, usada também ao salvar/editar).
+PEP_SAFETY_URL = os.getenv("PEP_SAFETY_URL", PEP_SERVICE_URL.replace("/context", "/safety-check"))
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 MAX_INPUT_CHARS = 20000
 PATIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
+# Estados possíveis de uma chamada à IA. Só AI_OK autoriza tratar o conteúdo como análise.
+AI_OK = "ok"
+AI_DEMO = "demo"                # sem chave configurada
+AI_ERROR = "error"              # a chamada falhou
+AI_UNPARSEABLE = "unparseable"  # respondeu, mas não no formato pedido
+
+AI_STATUS_MESSAGE = {
+    AI_OK: "",
+    AI_DEMO: "Modo demonstração: chave da Anthropic não configurada. Nenhuma análise de IA foi feita.",
+    AI_ERROR: "A IA não respondeu. Nenhuma análise de IA foi feita.",
+    AI_UNPARSEABLE: "A IA respondeu fora do formato esperado. A resposta foi descartada.",
+}
+
 # Inicializa Cliente Anthropic
-client = Anthropic(api_key=ANTHROPIC_API_KEY)
+client = Anthropic(api_key=ANTHROPIC_API_KEY or "mock-key")
 
 
 def call_claude(system_prompt, user_content):
-    """Auxiliar para chamadas à Claude API. Não vaza detalhes internos ao cliente."""
+    """Chama a Claude API. Retorna (status, texto).
+
+    Nunca devolve mensagem de erro como se fosse conteúdo: em falha o texto é "" e o
+    status diz o que houve. Quem chama decide o que mostrar — e não pode fabricar análise.
+    """
     if not ANTHROPIC_API_KEY or ANTHROPIC_API_KEY == "mock-key":
-        return "MODO DEMONSTRAÇÃO: Chave da Anthropic não configurada."
+        return AI_DEMO, ""
     try:
         message = client.messages.create(
             model=CLAUDE_MODEL,
@@ -37,22 +56,44 @@ def call_claude(system_prompt, user_content):
         # Modelos novos podem retornar blocos de "thinking" antes do texto;
         # concatena apenas os blocos textuais.
         parts = [b.text for b in message.content if getattr(b, "type", None) == "text"]
-        return "".join(parts).strip()
+        text = "".join(parts).strip()
+        if not text:
+            return AI_ERROR, ""
+        return AI_OK, text
     except Exception as e:  # noqa: BLE001
         # Log interno sem dados do paciente
         print(f"[CLIN_SVC] Erro na Claude API: {type(e).__name__}")
-        return "Erro ao processar com IA."
+        return AI_ERROR, ""
 
 
-def extract_json(raw_response, fallback):
+def extract_json(raw_response):
+    """Extrai o objeto JSON da resposta. Retorna None se não houver um dict válido."""
     try:
         json_start = raw_response.find("{")
         json_end = raw_response.rfind("}") + 1
         if json_start == -1 or json_end <= json_start:
-            raise ValueError("no json")
-        return json.loads(raw_response[json_start:json_end])
+            return None
+        parsed = json.loads(raw_response[json_start:json_end])
+        return parsed if isinstance(parsed, dict) else None
     except Exception:  # noqa: BLE001
-        return fallback
+        return None
+
+
+def ask_ai_json(system_prompt, user_content):
+    """Retorna (status, dict|None). O dict só existe quando status == AI_OK."""
+    status, text = call_claude(system_prompt, user_content)
+    if status != AI_OK:
+        return status, None
+    parsed = extract_json(text)
+    if parsed is None:
+        return AI_UNPARSEABLE, None
+    return AI_OK, parsed
+
+
+def str_list(value, max_items=50):
+    if not isinstance(value, list):
+        return []
+    return [str(v) for v in value if isinstance(v, (str, int, float)) and str(v).strip()][:max_items]
 
 
 # ═══ 1. SUMMARIZE PATIENT ═══
@@ -71,6 +112,10 @@ def summarize_patient_context(patient_id):
     except requests.exceptions.RequestException:
         return jsonify({"error": "Erro de comunicação com o serviço de prontuário."}), 502
 
+    # Fatos do prontuário, lidos direto do registro — não passam pelo modelo.
+    record_allergies = str_list(patient_data.get("allergies"))
+    allergies_recorded = isinstance(patient_data.get("allergies"), list)
+
     system_prompt = """Você é um Assistente Clínico IA (Copilot) especializado em Ortopedia e Medicina Regenerativa no Brasil.
 Seu objetivo é analisar os dados do prontuário e fornecer um resumo executivo técnico, alertas de segurança e sugestões de conduta focadas em 'Otimização Metabólica' e 'Preparo do Solo Biológico'.
 
@@ -84,19 +129,22 @@ Mantenha o tom profissional. Priorize identificar alergias e meta-inflamação."
 
     user_content = f"Dados do Paciente: {json.dumps(patient_data, indent=2)}"
 
-    raw_response = call_claude(system_prompt, user_content)
+    ai_status, analysis = ask_ai_json(system_prompt, user_content)
 
-    analysis = extract_json(raw_response, {
-        "clinical_summary": raw_response,
-        "suggestions": ["Revisar exames metabólicos", "Avaliar Vitamina D"],
-        "alerts": ["Verificar alergias no prontuário físico"]
-    })
+    # Se a IA falhou, NÃO se devolve resumo, sugestão nem alerta inventado:
+    # campos vazios e o status dizendo por quê.
+    if ai_status != AI_OK:
+        analysis = {}
 
     return jsonify({
         "patient_id": patient_id,
-        "clinical_summary": analysis.get("clinical_summary", ""),
-        "suggestions": analysis.get("suggestions", []),
-        "alerts": analysis.get("alerts", [])
+        "ai_status": ai_status,
+        "ai_status_message": AI_STATUS_MESSAGE[ai_status],
+        "clinical_summary": str(analysis.get("clinical_summary", "") or ""),
+        "suggestions": str_list(analysis.get("suggestions")),
+        "alerts": str_list(analysis.get("alerts"), 20),
+        "record_allergies": record_allergies,
+        "allergies_recorded": allergies_recorded,
     })
 
 
@@ -113,6 +161,39 @@ def fetch_patient_context(patient_id):
         return r.json()
     except requests.exceptions.RequestException:
         return None
+
+
+def rule_safety_check(patient_id, text):
+    """Checagem determinística de alergia, feita pelo PEP. Retorna (rule_alerts, safety).
+
+    Qualquer impossibilidade de checar vira allergy_check="not_done" com o motivo —
+    nunca uma lista vazia que pareça "sem alertas".
+    """
+    not_done = {
+        "allergy_check": "not_done",
+        "allergy_check_reason": "",
+        "allergies_on_record": 0,
+        "interaction_check": "not_done_by_rule",
+    }
+    if not patient_id or not isinstance(patient_id, str) or not PATIENT_ID_RE.match(patient_id):
+        not_done["allergy_check_reason"] = "Nenhum paciente selecionado: alergias NÃO verificadas."
+        return [], not_done
+    try:
+        r = requests.post(PEP_SAFETY_URL.format(id=patient_id), json={"text": text}, timeout=5)
+        if r.status_code != 200:
+            not_done["allergy_check_reason"] = "Prontuário não respondeu à checagem: alergias NÃO verificadas."
+            return [], not_done
+        body = r.json()
+        s = body.get("safety") or {}
+        return str_list(body.get("ruleAlerts"), 50), {
+            "allergy_check": "done" if s.get("allergyCheck") == "done" else "not_done",
+            "allergy_check_reason": str(s.get("allergyCheckReason", "")),
+            "allergies_on_record": int(s.get("allergiesOnRecord", 0) or 0),
+            "interaction_check": "not_done_by_rule",
+        }
+    except (requests.exceptions.RequestException, ValueError):
+        not_done["allergy_check_reason"] = "Prontuário indisponível: alergias NÃO verificadas."
+        return [], not_done
 
 
 @app.route("/api/copilot/structure-note", methods=["POST"])
@@ -149,19 +230,40 @@ Formato de saída OBRIGATÓRIO (JSON):
 }
 Se não houver alertas, retorne "alerts": [].""" + patient_block
 
-    raw_response = call_claude(system_prompt, f"Ditação Médica: {raw_text}")
+    ai_status, result = ask_ai_json(system_prompt, f"Ditação Médica: {raw_text}")
 
-    result = extract_json(raw_response, {
-        "structured": {"subjective": raw_text, "objective": "", "assessment": "", "plan": ""},
-        "suggestions": ["Não foi possível estruturar a nota automaticamente."],
-        "alerts": []
+    if ai_status == AI_OK and not isinstance(result.get("structured"), dict):
+        ai_status, result = AI_UNPARSEABLE, None
+
+    if ai_status == AI_OK:
+        src = result["structured"]
+        structured = {k: str(src.get(k, "") or "") for k in ("subjective", "objective", "assessment", "plan")}
+        suggestions = str_list(result.get("suggestions"))
+        ai_alerts = str_list(result.get("alerts"), 20)
+        # A regra confere o Plano — o mesmo campo que o PEP confere ao salvar e ao editar.
+        # (A ditação inteira não entra: "alérgico a dipirona" no relato dispararia sempre.)
+        text_to_check = structured["plan"]
+    else:
+        # IA falhou: a ditação é preservada intacta em Subjetivo para o médico não perdê-la,
+        # e nada é inventado. A checagem de regra roda mesmo assim, sobre a ditação crua.
+        structured = {"subjective": raw_text, "objective": "", "assessment": "", "plan": ""}
+        suggestions = []
+        ai_alerts = []
+        text_to_check = raw_text
+
+    rule_alerts, safety = rule_safety_check(patient_id, text_to_check)
+    safety["ai_status"] = ai_status
+    safety["ai_status_message"] = AI_STATUS_MESSAGE[ai_status]
+    # Interação medicamentosa só é olhada pela IA; sem IA, não foi olhada por ninguém.
+    safety["interaction_check"] = "ai_only" if ai_status == AI_OK else "not_done"
+
+    return jsonify({
+        "structured": structured,
+        "suggestions": suggestions,
+        "alerts": ai_alerts,          # alertas da IA
+        "rule_alerts": rule_alerts,   # alertas da regra determinística
+        "safety": safety,
     })
-    if not isinstance(result, dict):
-        result = {"structured": {"subjective": raw_text}}
-    result.setdefault("suggestions", [])
-    result.setdefault("alerts", [])
-
-    return jsonify(result)
 
 
 # ═══ 2b. PARSE PATIENT HEADER (escuta assistida de cadastro) ═══
@@ -188,16 +290,17 @@ Formato OBRIGATÓRIO (JSON):
   "history": "histórico relevante"
 }"""
 
-    raw_response = call_claude(system_prompt, f"Ditação do cadastro: {raw_text}")
-    result = extract_json(raw_response, {
-        "name": "", "age": None, "gender": "", "phone": "", "insurance": "",
-        "chiefComplaint": "", "conditions": [], "allergies": [], "medications": [], "history": ""
-    })
-    if not isinstance(result, dict):
-        result = {"name": ""}
+    ai_status, result = ask_ai_json(system_prompt, f"Ditação do cadastro: {raw_text}")
+    if ai_status != AI_OK:
+        result = {
+            "name": "", "age": None, "gender": "", "phone": "", "insurance": "",
+            "chiefComplaint": "", "conditions": [], "allergies": [], "medications": [], "history": ""
+        }
     for k in ["conditions", "allergies", "medications"]:
         if not isinstance(result.get(k), list):
             result[k] = []
+    result["ai_status"] = ai_status
+    result["ai_status_message"] = AI_STATUS_MESSAGE[ai_status]
     return jsonify(result)
 
 
@@ -227,13 +330,23 @@ Formato de Saída (JSON):
   }
 }"""
 
-    raw_response = call_claude(system_prompt, f"Ação: {action_type}. Informação: {extra_info}")
+    ai_status, result = ask_ai_json(system_prompt, f"Ação: {action_type}. Informação: {extra_info}")
 
-    result = extract_json(raw_response, {
-        "evolution": {"objective": extra_info, "assessment": "IA processando...", "plan": "Prosseguir investigação."}
+    # Esta rota SOBRESCREVE Avaliação e Plano na tela. Sem resposta válida da IA,
+    # falha explicitamente em vez de devolver um plano de enfeite.
+    if ai_status != AI_OK or not isinstance(result.get("evolution"), dict):
+        status = ai_status if ai_status != AI_OK else AI_UNPARSEABLE
+        return jsonify({
+            "error": AI_STATUS_MESSAGE[status] + " Avaliação e Plano não foram alterados.",
+            "code": "AI_UNAVAILABLE",
+            "ai_status": status,
+        }), 503
+
+    evo = result["evolution"]
+    return jsonify({
+        "evolution": {k: str(evo.get(k, "") or "") for k in ("objective", "assessment", "plan")},
+        "ai_status": AI_OK,
     })
-
-    return jsonify(result)
 
 
 @app.errorhandler(413)

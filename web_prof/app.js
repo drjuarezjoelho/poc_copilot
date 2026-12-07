@@ -223,6 +223,28 @@ async function fetchData(patientId) {
 function renderResults(data) {
     const alertsContainer = document.getElementById('alerts-container');
     alertsContainer.innerHTML = '';
+
+    const addAlertLine = (text, iconName) => {
+        const div = document.createElement('div');
+        div.className = 'alert-item';
+        const icon = document.createElement('i');
+        icon.setAttribute('data-lucide', iconName);
+        div.appendChild(icon);
+        div.appendChild(document.createTextNode(' ' + String(text)));
+        alertsContainer.appendChild(div);
+    };
+
+    // Fatos do prontuário (não passam pela IA): aparecem sempre, antes de tudo.
+    if (Array.isArray(data.record_allergies) && data.record_allergies.length > 0) {
+        addAlertLine('Alergia registrada no prontuário: ' + data.record_allergies.join(', '), 'shield-alert');
+    } else if (data.allergies_recorded === false) {
+        addAlertLine('Prontuário sem campo de alergias — confirme com o paciente.', 'shield-alert');
+    }
+    // Falha da IA é dita com todas as letras; não há resumo de enfeite.
+    if (data.ai_status && data.ai_status !== 'ok') {
+        addAlertLine(data.ai_status_message || 'Resumo da IA indisponível.', 'cloud-off');
+    }
+
     if (Array.isArray(data.alerts) && data.alerts.length > 0) {
         data.alerts.forEach(alertText => {
             const div = document.createElement('div');
@@ -451,8 +473,8 @@ async function sendVoiceForStructuring(text) {
         });
         const data = await response.json();
 
-        if (!data.structured) {
-            throw new Error('Resposta inválida da IA.');
+        if (!response.ok || !data.structured) {
+            throw new Error(data.error || 'Resposta inválida do serviço de estruturação.');
         }
 
         const resultsEl = document.getElementById('nlp-results');
@@ -466,12 +488,24 @@ async function sendVoiceForStructuring(text) {
         }
 
         lastVoiceResult = { suggestions: data.suggestions || [], alerts: data.alerts || [] };
-        renderVoiceAlerts(data.alerts);
+        renderVoiceAlerts(data.alerts, data.rule_alerts, data.safety);
         renderSuggestions(data.suggestions);
         resetDictationUI();
         lucide.createIcons();
     } catch (err) {
         console.error("Struct error:", err);
+        // Falha visível: o médico precisa saber que a ditação NÃO foi estruturada nem conferida.
+        lastInterpretationText = null;
+        const resultsEl = document.getElementById('nlp-results');
+        if (resultsEl) resultsEl.classList.remove('hidden');
+        renderVoiceAlerts([], [], {
+            ai_status: 'error',
+            ai_status_message: 'Não foi possível estruturar a ditação: ' + (err && err.message ? err.message : 'erro de comunicação') + '.',
+            allergy_check: 'not_done',
+            allergy_check_reason: 'Alergias NÃO verificadas.',
+            interaction_check: 'not_done'
+        });
+        resetDictationUI();
     }
 }
 
@@ -512,7 +546,22 @@ async function saveNoteToRecord() {
         }
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Erro ao salvar');
-        if (statusEl) { statusEl.textContent = 'Nota salva no prontuário.'; statusEl.style.color = 'var(--success)'; }
+        // O prontuário refaz a checagem de alergia sobre o plano efetivamente salvo.
+        const saved = data.note || {};
+        const savedRules = Array.isArray(saved.ruleAlerts) ? saved.ruleAlerts : [];
+        const notChecked = saved.safety && saved.safety.allergyCheck !== 'done';
+        if (statusEl) {
+            if (savedRules.length > 0) {
+                statusEl.textContent = 'Nota salva COM ' + savedRules.length + ' alerta(s) de alergia: ' + savedRules.join(' ');
+                statusEl.style.color = 'var(--danger)';
+            } else if (notChecked) {
+                statusEl.textContent = 'Nota salva. ' + (saved.safety.allergyCheckReason || 'Alergias NÃO verificadas.');
+                statusEl.style.color = 'var(--danger)';
+            } else {
+                statusEl.textContent = 'Nota salva no prontuário.';
+                statusEl.style.color = 'var(--success)';
+            }
+        }
         loadClinicalHistory(currentPatientId);
     } catch (e) {
         if (statusEl) { statusEl.textContent = 'Falha ao salvar.'; statusEl.style.color = 'var(--danger)'; }
@@ -566,7 +615,12 @@ function renderHistoryNote(patientId, note) {
     meta.style.cssText = 'font-size:0.7rem; color:var(--text-muted); display:flex; justify-content:space-between; gap:0.5rem;';
     const t = document.createElement('span');
     const timeStr = new Date(note.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    t.textContent = timeStr + ' • ' + (note.author || '') + (note.updatedAt ? ' (editada)' : '');
+    let metaText = timeStr + ' • ' + (note.author || '');
+    if (note.updatedAt) {
+        metaText += ' • editada por ' + (note.updatedBy || '?') + ' em ' +
+            new Date(note.updatedAt).toLocaleString('pt-BR') + ' (versão ' + (note.version || '?') + ')';
+    }
+    t.textContent = metaText;
     const btnEdit = document.createElement('button');
     btnEdit.textContent = 'Editar';
     btnEdit.style.cssText = 'border:none; background:none; color:var(--primary); cursor:pointer; font-size:0.7rem; text-decoration:underline; padding:0;';
@@ -587,11 +641,52 @@ function renderHistoryNote(patientId, note) {
         wrap.appendChild(p);
     });
 
-    if (Array.isArray(note.alerts) && note.alerts.length > 0) {
+    const addLine = (text, color) => {
         const a = document.createElement('p');
-        a.style.cssText = 'margin:0.25rem 0 0; font-size:0.75rem; color:#991b1b;';
-        a.textContent = 'Alertas: ' + note.alerts.join(' | ');
+        a.style.cssText = 'margin:0.25rem 0 0; font-size:0.75rem; color:' + color + ';';
+        a.textContent = text;
         wrap.appendChild(a);
+    };
+
+    // Regra do prontuário: recalculada sobre a versão vigente da nota.
+    if (Array.isArray(note.ruleAlerts) && note.ruleAlerts.length > 0) {
+        addLine('Alergia (regra): ' + note.ruleAlerts.join(' | '), '#991b1b');
+    }
+    if (note.safety && note.safety.allergyCheck !== 'done') {
+        addLine(note.safety.allergyCheckReason || 'Alergias NÃO verificadas.', '#991b1b');
+    }
+    if (Array.isArray(note.alerts) && note.alerts.length > 0) {
+        addLine('Alertas da IA' + (note.aiAlertsStale ? ' (da versão original, não reavaliados após a edição)' : '') +
+            ': ' + note.alerts.join(' | '), '#991b1b');
+    }
+
+    // Versões anteriores: nenhuma edição apaga o que estava escrito.
+    if (Array.isArray(note.history) && note.history.length > 0) {
+        const toggle = document.createElement('button');
+        toggle.style.cssText = 'border:none; background:none; color:var(--text-muted); cursor:pointer; font-size:0.7rem; text-decoration:underline; padding:0; margin-top:0.25rem;';
+        toggle.textContent = 'Ver ' + note.history.length + ' versão(ões) anterior(es)';
+        const box = document.createElement('div');
+        box.style.cssText = 'display:none; margin-top:0.25rem; padding:0.35rem 0.5rem; background:rgba(0,0,0,0.04); border-radius:0.35rem;';
+        note.history.slice().reverse().forEach(h => {
+            const head = document.createElement('div');
+            head.style.cssText = 'font-size:0.7rem; font-weight:700; margin-top:0.25rem;';
+            head.textContent = 'Versão ' + (h.version || '?') + ' • ' + (h.author || '') +
+                (h.savedAt ? ' • ' + new Date(h.savedAt).toLocaleString('pt-BR') : '');
+            box.appendChild(head);
+            const hs = h.structured || {};
+            [['S', hs.subjective], ['O', hs.objective], ['A', hs.assessment], ['P', hs.plan]].forEach(([label, val]) => {
+                if (!val) return;
+                const p = document.createElement('p');
+                p.style.cssText = 'margin:0.1rem 0; font-size:0.75rem;';
+                p.textContent = label + ': ' + String(val);
+                box.appendChild(p);
+            });
+        });
+        toggle.addEventListener('click', () => {
+            box.style.display = box.style.display === 'none' ? 'block' : 'none';
+        });
+        wrap.appendChild(toggle);
+        wrap.appendChild(box);
     }
     return wrap;
 }
@@ -645,8 +740,8 @@ function startEditHistoryNote(patientId, note, wrapEl) {
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'erro');
-            note.structured = (data.note && data.note.structured) || structured;
-            note.updatedAt = (data.note && data.note.updatedAt) || new Date().toISOString();
+            // O servidor é a fonte: versão, histórico e alertas recalculados vêm dele.
+            if (data.note) Object.assign(note, data.note);
             const fresh = renderHistoryNote(patientId, note);
             wrapEl.replaceWith(fresh);
             if (window.lucide) lucide.createIcons();
@@ -859,7 +954,7 @@ async function saveNewPatient() {
     }
 }
 
-function renderVoiceAlerts(alerts) {
+function renderVoiceAlerts(alerts, ruleAlerts, safety) {
     const resultsEl = document.getElementById('nlp-results');
     let box = document.getElementById('nlp-alerts');
     if (!box) {
@@ -869,23 +964,51 @@ function renderVoiceAlerts(alerts) {
         resultsEl.insertBefore(box, resultsEl.firstChild);
     }
     box.innerHTML = '';
-    if (Array.isArray(alerts) && alerts.length > 0) {
+    const rules = Array.isArray(ruleAlerts) ? ruleAlerts : [];
+    const ai = Array.isArray(alerts) ? alerts : [];
+    const s = safety || null;
+
+    const addBlock = (titleText, items) => {
         const title = document.createElement('strong');
-        title.textContent = 'Alertas de seguranca';
+        title.style.display = 'block';
+        title.textContent = titleText;
         box.appendChild(title);
         const ul = document.createElement('ul');
-        ul.style.cssText = 'margin:0.25rem 0 0 1rem;padding:0;';
-        alerts.forEach(a => {
+        ul.style.cssText = 'margin:0.25rem 0 0.5rem 1rem;padding:0;';
+        items.forEach(a => {
             const li = document.createElement('li');
             li.style.marginBottom = '0.25rem';
             li.textContent = String(a);
             ul.appendChild(li);
         });
         box.appendChild(ul);
-        box.style.display = 'block';
-    } else {
-        box.style.display = 'none';
+    };
+
+    // 1) O que NÃO foi verificado vem primeiro: lista vazia não pode parecer "sem alertas".
+    const notVerified = [];
+    if (s) {
+        if (s.ai_status && s.ai_status !== 'ok') notVerified.push(s.ai_status_message || 'A IA não analisou esta nota.');
+        if (s.allergy_check !== 'done') notVerified.push(s.allergy_check_reason || 'Alergias NÃO verificadas.');
+        if (s.interaction_check === 'not_done') notVerified.push('Interações medicamentosas NÃO verificadas.');
     }
+    if (notVerified.length > 0) addBlock('NÃO VERIFICADO', notVerified);
+
+    // 2) Regra determinística (cruza o Plano com as alergias do prontuário).
+    if (rules.length > 0) addBlock('Alerta de alergia (regra do prontuário)', rules);
+
+    // 3) Alertas da IA.
+    if (ai.length > 0) addBlock('Alertas da IA', ai);
+
+    // 4) Rodapé com o que a checagem cobre, quando ela rodou.
+    if (s && s.allergy_check === 'done') {
+        const foot = document.createElement('div');
+        foot.style.cssText = 'font-size:0.72rem;opacity:0.85;';
+        foot.textContent = (s.allergy_check_reason || '') +
+            (s.interaction_check === 'ai_only' ? ' Interações: avaliadas apenas pela IA, sem regra.' : '');
+        box.appendChild(foot);
+    }
+
+    box.style.display = (notVerified.length || rules.length || ai.length || (s && s.allergy_check === 'done')) ? 'block' : 'none';
 }
 
 function renderSuggestions(suggestions) {
@@ -951,6 +1074,9 @@ async function submitDiagnostic() {
         }
 
         const data = await response.json();
+        if (!response.ok || !data.evolution) {
+            throw new Error(data.error || 'IA indisponível. Avaliação e Plano não foram alterados.');
+        }
         const evo = data.evolution;
 
         const oldO = document.getElementById('nlp-o').innerText;

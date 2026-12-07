@@ -53,3 +53,21 @@ Ativas apenas quando `ALLOW_DEMO_USERS=true` (padrão). **Em produção:** `ALLO
 - Os exames enviados são persistidos em `api_gw/public/exams` e servidos **apenas autenticados**.
 - A "assinatura ICP-Brasil" é **simulada** nesta PoC e não tem validade jurídica.
 - Para produção: use HTTPS (cookie `Secure`), banco real de usuários, criptografia de PHI em repouso e trilha de auditoria de acesso (LGPD).
+
+## Testes automatizados
+
+```bash
+# Prontuário (checagem de alergia por regra, histórico de edição)
+cd pep_svc && npm ci && npm test
+
+# Copilot (contrato de falha da IA) — não chama a Claude API nem o PEP
+cd clin_copilot_svc && pip install -r requirements.txt && python -m unittest -v
+```
+
+### O que a camada de segurança clínica cobre — e o que não cobre
+
+- **Alergia:** o Plano é cruzado por regra (`pep_svc/safety.js`) com as alergias do prontuário, ao estruturar,
+  ao salvar e a cada edição. A tabela de classes é **mínima** e exige revisão clínica antes de uso real.
+- **Interação medicamentosa:** **não** há regra. Só a IA olha; sem IA, a tela diz "NÃO verificadas".
+- **Falha da IA:** nunca vira resumo, sugestão ou plano fabricado. A resposta traz `ai_status` e a tela mostra o aviso.
+- **Edição de nota:** nenhuma versão é apagada; cada edição guarda a anterior, com autor e horário.

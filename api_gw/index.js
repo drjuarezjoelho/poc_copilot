@@ -219,6 +219,11 @@ app.post('/api/gateway/evolve-plan', authMiddleware, requireRole(ROLES.MEDICO), 
         return res.json(response.data);
     } catch (error) {
         console.error('[API_GW] Erro ao evoluir plano');
+        // IA indisponível: repassa a falha explícita (o frontend não altera A/P).
+        const up = error.response;
+        if (up && up.status === 503 && up.data && up.data.code === 'AI_UNAVAILABLE') {
+            return res.status(503).json({ error: String(up.data.error || 'IA indisponível.'), code: 'AI_UNAVAILABLE' });
+        }
         return res.status(500).json({ error: 'Erro ao evoluir o plano clínico.' });
     }
 });
@@ -488,7 +493,7 @@ app.put('/api/gateway/notes/:patientId/:noteId', authMiddleware, requireRole(ROL
         ['subjective', 'objective', 'assessment', 'plan'].forEach(k => {
             clean[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
         });
-        const resp = await axios.put(`${PEP_BASE_URL}/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`, { structured: clean }, { timeout: 10000 });
+        const resp = await axios.put(`${PEP_BASE_URL}/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`, { structured: clean, author: req.user.name }, { timeout: 10000 });
         return res.json(resp.data);
     } catch (error) {
         console.error('[API_GW] Erro ao atualizar nota');
