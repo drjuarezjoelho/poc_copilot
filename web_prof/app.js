@@ -206,6 +206,7 @@ async function fetchData(patientId) {
 
         loadDicomImage(patientId);
         loadPatientExams(patientId);
+        loadLastNote(patientId);
     } catch (error) {
         alert(error.message);
         loadingState.classList.add('hidden');
@@ -507,11 +508,51 @@ async function saveNoteToRecord() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Erro ao salvar');
         if (statusEl) { statusEl.textContent = 'Nota salva no prontuário.'; statusEl.style.color = 'var(--success)'; }
+        loadLastNote(currentPatientId);
     } catch (e) {
         if (statusEl) { statusEl.textContent = 'Falha ao salvar.'; statusEl.style.color = 'var(--danger)'; }
         alert('Erro ao salvar a nota: ' + (e && e.message ? e.message : e));
     } finally {
         if (btn) btn.disabled = false;
+    }
+}
+
+async function loadLastNote(patientId) {
+    const section = document.getElementById('last-note-section');
+    const meta = document.getElementById('last-note-meta');
+    const body = document.getElementById('last-note-body');
+    if (!section || !meta || !body) return;
+    section.classList.add('hidden');
+    try {
+        const res = await fetch('/api/gateway/notes/' + encodeURIComponent(patientId), { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const notes = Array.isArray(data.notes) ? data.notes : [];
+        if (notes.length === 0) return;
+        const last = notes.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+        const s = last.structured || {};
+        meta.textContent = new Date(last.createdAt).toLocaleString('pt-BR') + ' • ' + (last.author || '');
+        body.innerHTML = '';
+        [['S', s.subjective], ['O', s.objective], ['A', s.assessment], ['P', s.plan]].forEach(([label, val]) => {
+            if (!val) return;
+            const p = document.createElement('p');
+            p.style.margin = '0.25rem 0';
+            const strong = document.createElement('strong');
+            strong.textContent = label + ': ';
+            p.appendChild(strong);
+            p.appendChild(document.createTextNode(String(val)));
+            body.appendChild(p);
+        });
+        if (Array.isArray(last.alerts) && last.alerts.length > 0) {
+            const a = document.createElement('p');
+            a.style.margin = '0.5rem 0 0';
+            a.style.color = '#991b1b';
+            a.textContent = 'Alertas: ' + last.alerts.join(' | ');
+            body.appendChild(a);
+        }
+        section.classList.remove('hidden');
+    } catch (e) {
+        /* silencioso */
     }
 }
 

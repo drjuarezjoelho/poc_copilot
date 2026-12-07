@@ -371,6 +371,21 @@ app.get('/api/gateway/exams/:patientId', ...phiContentGuard, (req, res) => {
 
 // ═══════════════════════════════════════════════════════
 
+// ─── Listar notas do paciente (gateway) ──────────────
+app.get('/api/gateway/notes/:patientId', ...phiContentGuard, async (req, res) => {
+    try {
+        const patientId = req.params.patientId;
+        if (!isValidPatientId(patientId)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        const resp = await axios.get(`${PEP_BASE_URL}/patients/${encodeURIComponent(patientId)}/notes`, { timeout: 10000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao carregar notas');
+        return res.status(500).json({ error: 'Erro ao carregar as notas.' });
+    }
+});
+
 // ─── Salvar nota SOAP no prontuário (PEP) ────────────
 app.post('/api/gateway/notes', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
     try {
