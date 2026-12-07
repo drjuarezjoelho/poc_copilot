@@ -954,6 +954,196 @@ async function saveNewPatient() {
     }
 }
 
+// ═══════════════════════════════════════════════════════
+// DOCUMENTOS CLÍNICOS (geração + PDF)
+// ═══════════════════════════════════════════════════════
+const DOC_TYPES_LIST = [
+    ['receituario_simples', 'Receituário'],
+    ['receita_controle_especial', 'Receita de Controle Especial'],
+    ['notificacao_A', 'Notificação de Receita A'],
+    ['notificacao_B', 'Notificação de Receita B'],
+    ['receita_antimicrobiano', 'Receita de Antimicrobiano'],
+    ['atestado', 'Atestado Médico'],
+    ['declaracao_comparecimento', 'Declaração de Comparecimento'],
+    ['relatorio', 'Relatório Médico'],
+    ['prescricao', 'Prescrição'],
+    ['internacao', 'Solicitação de Internação'],
+    ['pedido_exames', 'Pedido de Exames'],
+    ['laudo', 'Laudo Médico'],
+    ['sumario_alta', 'Sumário de Alta']
+];
+const PRESCRIPTION_TYPES = ['receituario_simples', 'receita_controle_especial', 'notificacao_A', 'notificacao_B', 'receita_antimicrobiano', 'prescricao'];
+const TWO_VIA_TYPES = ['receita_controle_especial', 'receita_antimicrobiano'];
+const DOC_FIELD_SPEC = {
+    atestado: [{ id: 'dias', label: 'Dias de afastamento', kind: 'number' }, { id: 'finalidade', label: 'Finalidade', kind: 'text' }, { id: 'cid', label: 'CID (somente com consentimento)', kind: 'text' }, { id: 'texto', label: 'Texto adicional', kind: 'textarea' }],
+    declaracao_comparecimento: [{ id: 'data', label: 'Data', kind: 'text' }, { id: 'hora', label: 'Hora', kind: 'text' }, { id: 'texto', label: 'Texto adicional', kind: 'textarea' }],
+    relatorio: [{ id: 'historia', label: 'História', kind: 'textarea' }, { id: 'exame', label: 'Exame físico', kind: 'textarea' }, { id: 'diagnostico', label: 'Diagnóstico', kind: 'text' }, { id: 'cid', label: 'CID', kind: 'text' }, { id: 'tratamento', label: 'Tratamento', kind: 'textarea' }, { id: 'prognostico', label: 'Prognóstico', kind: 'textarea' }, { id: 'justificativa', label: 'Justificativa', kind: 'textarea' }],
+    internacao: [{ id: 'justificativa', label: 'Justificativa clínica', kind: 'textarea' }, { id: 'setor', label: 'Setor', kind: 'text' }, { id: 'carater', label: 'Caráter (eletiva/urgência)', kind: 'text' }, { id: 'cid', label: 'CID', kind: 'text' }],
+    pedido_exames: [{ id: 'examesText', label: 'Exames (um por linha: nome | indicação | urgência)', kind: 'textarea' }],
+    laudo: [{ id: 'historia', label: 'História', kind: 'textarea' }, { id: 'exame', label: 'Exame', kind: 'textarea' }, { id: 'diagnostico', label: 'Diagnóstico', kind: 'text' }, { id: 'cid', label: 'CID', kind: 'text' }, { id: 'conclusao', label: 'Conclusão', kind: 'textarea' }],
+    sumario_alta: [{ id: 'resumo', label: 'Resumo', kind: 'textarea' }, { id: 'diagnostico', label: 'Diagnóstico', kind: 'text' }, { id: 'procedimentos', label: 'Procedimentos', kind: 'textarea' }, { id: 'medicacoes', label: 'Medicações na alta', kind: 'textarea' }, { id: 'orientacoes', label: 'Orientações', kind: 'textarea' }, { id: 'cid', label: 'CID', kind: 'text' }]
+};
+
+function parsePipeLines(text, keys) {
+    return (text || '').split('\n').map(l => l.trim()).filter(Boolean).map(line => {
+        const parts = line.split('|').map(s => s.trim());
+        const obj = {};
+        keys.forEach((k, i) => { obj[k] = parts[i] || ''; });
+        return obj;
+    });
+}
+
+function openDocumentsModal() {
+    if (!currentPatientId) { alert('Selecione um paciente antes de gerar documentos.'); return; }
+    const sel = document.getElementById('doc-type');
+    if (sel && sel.options.length === 0) {
+        DOC_TYPES_LIST.forEach(([v, label]) => { const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o); });
+    }
+    const p = patientDirectory[currentPatientId];
+    const pl = document.getElementById('doc-patient-label');
+    if (pl) pl.textContent = 'Paciente: ' + (p ? p.name : currentPatientId) + '  •  #' + currentPatientId;
+    const status = document.getElementById('doc-status');
+    if (status) status.textContent = '';
+    renderDocFields();
+    loadDocuments(currentPatientId);
+    document.getElementById('documents-modal').classList.remove('hidden');
+    if (window.lucide) lucide.createIcons();
+}
+function closeDocumentsModal() { document.getElementById('documents-modal').classList.add('hidden'); }
+
+function renderDocFields() {
+    const type = document.getElementById('doc-type').value;
+    const wrap = document.getElementById('doc-fields');
+    wrap.innerHTML = '';
+    const viasSel = document.getElementById('doc-vias');
+    if (viasSel) viasSel.value = TWO_VIA_TYPES.includes(type) ? '2' : '1';
+
+    const addField = (id, label, kind) => {
+        const lab = document.createElement('label');
+        lab.style.cssText = 'display:flex; flex-direction:column; gap:0.2rem; font-size:0.8rem;';
+        lab.textContent = label;
+        let el;
+        if (kind === 'textarea') { el = document.createElement('textarea'); el.rows = 2; el.className = 'np-input'; }
+        else { el = document.createElement('input'); el.type = kind === 'number' ? 'number' : 'text'; el.className = 'np-input'; }
+        el.id = 'doc-' + id;
+        lab.appendChild(el);
+        wrap.appendChild(lab);
+    };
+
+    if (PRESCRIPTION_TYPES.includes(type)) {
+        addField('itemsText', 'Medicamentos (um por linha: Nome | apresentação | quantidade | posologia | via | duração)', 'textarea');
+        addField('observacoes', 'Observações', 'textarea');
+        return;
+    }
+    const spec = DOC_FIELD_SPEC[type] || [{ id: 'texto', label: 'Conteúdo', kind: 'textarea' }];
+    spec.forEach(f => addField(f.id, f.label, f.kind));
+}
+
+function collectDocFields(type) {
+    const fields = {};
+    if (PRESCRIPTION_TYPES.includes(type)) {
+        const raw = (document.getElementById('doc-itemsText') || {}).value || '';
+        fields.items = parsePipeLines(raw, ['medicamento', 'apresentacao', 'quantidade', 'posologia', 'via', 'duracao']);
+        const obs = (document.getElementById('doc-observacoes') || {}).value || '';
+        if (obs) fields.observacoes = obs;
+        return fields;
+    }
+    if (type === 'pedido_exames') {
+        const raw = (document.getElementById('doc-examesText') || {}).value || '';
+        fields.exames = parsePipeLines(raw, ['nome', 'indicacao', 'urgencia']);
+        return fields;
+    }
+    const spec = DOC_FIELD_SPEC[type] || [{ id: 'texto' }];
+    spec.forEach(f => {
+        const el = document.getElementById('doc-' + f.id);
+        if (el && el.value) fields[f.id] = el.value;
+    });
+    return fields;
+}
+
+async function generateDocument(sign) {
+    if (!currentPatientId) { alert('Selecione um paciente.'); return; }
+    const type = document.getElementById('doc-type').value;
+    const vias = parseInt(document.getElementById('doc-vias').value, 10) || 1;
+    const signMode = document.getElementById('doc-signmode').value || 'manual';
+    const fields = collectDocFields(type);
+    const status = document.getElementById('doc-status');
+    if (status) status.textContent = 'Gerando...';
+    try {
+        const res = await fetch('/api/gateway/documents', {
+            method: 'POST', headers: authHeaders(), credentials: 'include',
+            body: JSON.stringify({ patient_id: currentPatientId, type, fields, vias })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'erro');
+        let doc = data.document;
+        if (sign) {
+            const sres = await fetch('/api/gateway/documents/' + encodeURIComponent(doc.id) + '/sign', {
+                method: 'POST', headers: authHeaders(), credentials: 'include',
+                body: JSON.stringify({ mode: signMode, provider: signMode === 'digital' ? 'simulado' : 'manuscrita' })
+            });
+            const sdata = await sres.json();
+            if (!sres.ok) throw new Error(sdata.error || 'erro ao assinar');
+            doc = sdata.document;
+        }
+        window.open('/api/gateway/documents/' + encodeURIComponent(doc.id) + '/pdf', '_blank');
+        if (status) status.textContent = sign ? 'Documento gerado e assinado.' : 'Rascunho salvo.';
+        loadDocuments(currentPatientId);
+    } catch (e) {
+        if (status) status.textContent = '';
+        alert('Erro: ' + (e && e.message ? e.message : e));
+    }
+}
+
+async function loadDocuments(patientId) {
+    const list = document.getElementById('doc-list');
+    if (!list) return;
+    list.style.color = '';
+    list.textContent = 'Carregando...';
+    try {
+        const res = await fetch('/api/gateway/documents/' + encodeURIComponent(patientId), { credentials: 'include' });
+        const data = await res.json();
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        list.innerHTML = '';
+        if (!docs.length) { list.textContent = 'Nenhum documento emitido.'; list.style.color = 'var(--text-muted)'; return; }
+        docs.forEach(d => {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; justify-content:space-between; gap:0.5rem; padding:0.3rem 0; border-bottom:1px solid var(--border);';
+            const info = document.createElement('span');
+            info.textContent = (d.seqLabel || '') + ' • ' + (d.typeLabel || d.type) + ' • ' + new Date(d.createdAt).toLocaleString('pt-BR') + ' • ' + d.status;
+            const actions = document.createElement('span');
+            const pdfBtn = document.createElement('button');
+            pdfBtn.className = 'btn btn-secondary';
+            pdfBtn.style.cssText = 'padding:0.2rem 0.5rem; font-size:0.72rem;';
+            pdfBtn.textContent = 'Ver PDF';
+            pdfBtn.addEventListener('click', () => window.open('/api/gateway/documents/' + encodeURIComponent(d.id) + '/pdf', '_blank'));
+            actions.appendChild(pdfBtn);
+            if (d.status !== 'assinado') {
+                const signBtn = document.createElement('button');
+                signBtn.className = 'btn btn-primary';
+                signBtn.style.cssText = 'padding:0.2rem 0.5rem; font-size:0.72rem; margin-left:0.3rem;';
+                signBtn.textContent = 'Assinar';
+                signBtn.addEventListener('click', () => signDocument(d.id));
+                actions.appendChild(signBtn);
+            }
+            row.appendChild(info);
+            row.appendChild(actions);
+            list.appendChild(row);
+        });
+    } catch (e) { list.textContent = 'Erro ao carregar.'; }
+}
+
+async function signDocument(docId) {
+    try {
+        const res = await fetch('/api/gateway/documents/' + encodeURIComponent(docId) + '/sign', {
+            method: 'POST', headers: authHeaders(), credentials: 'include',
+            body: JSON.stringify({ mode: 'manual', provider: 'manuscrita' })
+        });
+        if (!res.ok) throw new Error('erro');
+        loadDocuments(currentPatientId);
+    } catch (e) { alert('Erro ao assinar o documento.'); }
+}
+
 function renderVoiceAlerts(alerts, ruleAlerts, safety) {
     const resultsEl = document.getElementById('nlp-results');
     let box = document.getElementById('nlp-alerts');

@@ -11,6 +11,7 @@ const sharp = require('sharp');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const cookieParser = require('cookie-parser');
+const { buildDocumentPdf } = require('./pdf_docs');
 const {
     authenticate,
     authMiddleware,
@@ -28,6 +29,15 @@ app.disable('x-powered-by');
 
 const COPILOT_SVC_URL = process.env.COPILOT_SVC_URL || 'http://localhost:8000/api/copilot';
 const PEP_BASE_URL = process.env.PEP_BASE_URL || 'http://localhost:3001/api';
+
+const CLINIC = {
+    name: process.env.CLINIC_NAME || 'HospitalCore',
+    cnpj: process.env.CLINIC_CNPJ || '',
+    address: process.env.CLINIC_ADDRESS || '',
+    phone: process.env.CLINIC_PHONE || '',
+    email: process.env.CLINIC_EMAIL || '',
+    verifyBaseUrl: process.env.PUBLIC_BASE_URL || 'http://localhost:3000'
+};
 const EXAMS_DIR = path.join(__dirname, 'public', 'exams');
 const DICOM_DIR = path.join(__dirname, 'public', 'dicom');
 
@@ -498,6 +508,108 @@ app.put('/api/gateway/notes/:patientId/:noteId', authMiddleware, requireRole(ROL
     } catch (error) {
         console.error('[API_GW] Erro ao atualizar nota');
         return res.status(500).json({ error: 'Erro ao atualizar a nota.' });
+    }
+});
+
+// ═══ Documentos clínicos ═══════════════════════════════
+app.post('/api/gateway/documents', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const { patient_id, type, fields, vias } = req.body || {};
+        if (!isValidPatientId(patient_id)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        if (typeof type !== 'string' || !type) {
+            return res.status(400).json({ error: 'Tipo de documento inválido.' });
+        }
+        const payload = {
+            type,
+            fields: (fields && typeof fields === 'object') ? fields : {},
+            vias: vias === 2 ? 2 : 1,
+            author: req.user.name
+        };
+        const resp = await axios.post(`${PEP_BASE_URL}/patients/${encodeURIComponent(patient_id)}/documents`, payload, { timeout: 10000 });
+        return res.status(201).json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao criar documento');
+        return res.status(500).json({ error: 'Erro ao criar o documento.' });
+    }
+});
+
+app.get('/api/gateway/documents/:patientId', ...phiContentGuard, async (req, res) => {
+    try {
+        const pid = req.params.patientId;
+        if (!isValidPatientId(pid)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        const resp = await axios.get(`${PEP_BASE_URL}/patients/${encodeURIComponent(pid)}/documents`, { timeout: 10000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao listar documentos');
+        return res.status(500).json({ error: 'Erro ao listar documentos.' });
+    }
+});
+
+app.post('/api/gateway/documents/:docId/sign', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const docId = req.params.docId;
+        if (!/^[A-Za-z0-9]{1,40}$/.test(docId)) {
+            return res.status(400).json({ error: 'docId inválido.' });
+        }
+        const { mode, provider } = req.body || {};
+        const resp = await axios.post(`${PEP_BASE_URL}/documents/${encodeURIComponent(docId)}/sign`, { mode, provider }, { timeout: 10000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao assinar documento');
+        return res.status(500).json({ error: 'Erro ao assinar o documento.' });
+    }
+});
+
+app.get('/api/gateway/documents/:docId/pdf', ...phiContentGuard, async (req, res) => {
+    try {
+        const docId = req.params.docId;
+        if (!/^[A-Za-z0-9]{1,40}$/.test(docId)) {
+            return res.status(400).json({ error: 'docId inválido.' });
+        }
+        const dresp = await axios.get(`${PEP_BASE_URL}/documents/${encodeURIComponent(docId)}`, { timeout: 10000 });
+        const doc = dresp.data && dresp.data.document;
+        if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
+
+        let patient = null;
+        try {
+            const presp = await axios.get(`${PEP_BASE_URL}/patients/${encodeURIComponent(doc.patient_id)}/context`, { timeout: 10000 });
+            patient = presp.data;
+        } catch (_) { /* segue sem dados extras do paciente */ }
+
+        const professional = { name: req.user.name, crm: req.user.crm, specialty: req.user.specialty };
+        const buf = await buildDocumentPdf({ doc, patient, professional, clinic: CLINIC });
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${(doc.seqLabel || doc.id)}.pdf"`);
+        return res.send(buf);
+    } catch (error) {
+        console.error('[API_GW] Erro ao gerar PDF');
+        return res.status(500).json({ error: 'Erro ao gerar o PDF.' });
+    }
+});
+
+// Verificação de autenticidade (destino do QR)
+app.get('/verify/:docId', async (req, res) => {
+    try {
+        const dresp = await axios.get(`${PEP_BASE_URL}/documents/${encodeURIComponent(req.params.docId)}`, { timeout: 8000 });
+        const doc = dresp.data && dresp.data.document;
+        if (!doc) return res.status(404).type('text/plain').send('Documento não encontrado.');
+        const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Verificação de documento</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color:#0f172a">
+<h2 style="color:#1E3A5F">Verificação de documento</h2>
+<p><strong>${doc.typeLabel || doc.type}</strong> — ${doc.seqLabel || doc.id}</p>
+<p>Status: <strong>${doc.status}</strong></p>
+<p>Emitido em: ${new Date(doc.createdAt).toLocaleString('pt-BR')}</p>
+<p style="word-break:break-all;font-size:.85rem;color:#475569">Hash: ${doc.hash}</p>
+<p style="font-size:.8rem;color:#94a3b8">Documento gerado eletronicamente.</p>
+</body></html>`;
+        return res.type('html').send(html);
+    } catch (_) {
+        return res.status(404).type('text/plain').send('Documento não encontrado.');
     }
 });
 

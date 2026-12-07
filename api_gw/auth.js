@@ -85,7 +85,9 @@ function authenticate(username, password) {
         username: user.username,
         name: user.name,
         role: user.role,
-        avatar: user.avatar
+        avatar: user.avatar,
+        crm: user.crm || null,
+        specialty: user.specialty || null
     };
 
     const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });

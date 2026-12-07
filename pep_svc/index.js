@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const express = require('express');
@@ -28,6 +29,7 @@ const PATIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DATA_DIR = process.env.PEP_DATA_DIR || path.join(__dirname, 'data');
 const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
 const PATIENTS_FILE = path.join(DATA_DIR, 'patients.json');
+const DOCUMENTS_FILE = path.join(DATA_DIR, 'documents.json');
 
 function readJson(file, fallback) {
     try {
@@ -46,6 +48,41 @@ function writeJson(file, obj) {
 
 let notesByPatient = readJson(NOTES_FILE, {}) || {};
 let createdPatients = readJson(PATIENTS_FILE, {}) || {};
+let documentStore = readJson(DOCUMENTS_FILE, { counter: 0, docs: {} }) || { counter: 0, docs: {} };
+if (typeof documentStore.counter !== 'number') documentStore.counter = 0;
+if (!documentStore.docs) documentStore.docs = {};
+
+const DOCUMENT_TYPES = {
+    receituario_simples: 'Receituário',
+    receita_controle_especial: 'Receita de Controle Especial',
+    notificacao_A: 'Notificação de Receita A',
+    notificacao_B: 'Notificação de Receita B',
+    receita_antimicrobiano: 'Receita de Antimicrobiano',
+    atestado: 'Atestado Médico',
+    declaracao_comparecimento: 'Declaração de Comparecimento',
+    relatorio: 'Relatório Médico',
+    prescricao: 'Prescrição',
+    internacao: 'Solicitação de Internação',
+    pedido_exames: 'Pedido de Exames',
+    laudo: 'Laudo Médico',
+    sumario_alta: 'Sumário de Alta'
+};
+
+const DOC_PREFIX = {
+    receituario_simples: 'REC', receita_controle_especial: 'RCE', notificacao_A: 'NRA',
+    notificacao_B: 'NRB', receita_antimicrobiano: 'RAM', atestado: 'ATE',
+    declaracao_comparecimento: 'DCL', relatorio: 'REL', prescricao: 'PRE',
+    internacao: 'INT', pedido_exames: 'EXA', laudo: 'LAU', sumario_alta: 'SUM'
+};
+
+function sha256(obj) {
+    return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex');
+}
+function seqLabel(type, seq) {
+    const prefix = DOC_PREFIX[type] || 'DOC';
+    return prefix + '-' + new Date().getFullYear() + '-' + String(seq).padStart(6, '0');
+}
+function persistDocuments() { writeJson(DOCUMENTS_FILE, documentStore); }
 
 function getPatient(id) {
     return createdPatients[id] || seedData[id] || null;
@@ -274,6 +311,83 @@ app.put('/api/patients/:id/notes/:noteId', (req, res) => {
   notesByPatient[patientId] = list;
   writeJson(NOTES_FILE, notesByPatient);
   return res.json({ ok: true, note: list[idx] });
+});
+
+// ─── Documentos clínicos ─────────────────────────────
+app.post('/api/patients/:id/documents', (req, res) => {
+  const patientId = req.params.id;
+  if (!PATIENT_ID_RE.test(patientId)) return res.status(400).json({ error: 'Paciente inválido.' });
+  const patient = getPatient(patientId);
+  if (!patient) return res.status(404).json({ error: 'Paciente não encontrado.' });
+
+  const { type, fields, vias, author } = req.body || {};
+  if (typeof type !== 'string' || !DOCUMENT_TYPES[type]) {
+    return res.status(400).json({ error: 'Tipo de documento inválido.' });
+  }
+  const safeFields = (fields && typeof fields === 'object') ? fields : {};
+  documentStore.counter += 1;
+  const seq = documentStore.counter;
+  const id = 'doc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const createdAt = new Date().toISOString();
+  const doc = {
+    id, seq, seqLabel: seqLabel(type, seq), patient_id: patientId, type,
+    typeLabel: DOCUMENT_TYPES[type],
+    fields: safeFields,
+    vias: vias === 2 ? 2 : 1,
+    status: 'rascunho',
+    author: typeof author === 'string' ? author.slice(0, 120) : '',
+    createdAt, updatedAt: createdAt, signature: null,
+    hash: sha256({ id, seq, type, patientId, fields: safeFields, createdAt })
+  };
+  documentStore.docs[id] = doc;
+  persistDocuments();
+  return res.status(201).json({ ok: true, document: doc });
+});
+
+app.get('/api/patients/:id/documents', (req, res) => {
+  const patientId = req.params.id;
+  if (!PATIENT_ID_RE.test(patientId)) return res.status(400).json({ error: 'Paciente inválido.' });
+  const docs = Object.values(documentStore.docs)
+    .filter(d => d.patient_id === patientId)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  return res.json({ documents: docs });
+});
+
+app.get('/api/documents/:docId', (req, res) => {
+  const doc = documentStore.docs[req.params.docId];
+  if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
+  return res.json({ document: doc });
+});
+
+app.put('/api/documents/:docId', (req, res) => {
+  const doc = documentStore.docs[req.params.docId];
+  if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
+  if (doc.status === 'assinado') return res.status(409).json({ error: 'Documento assinado não pode ser editado.' });
+  const { fields, vias } = req.body || {};
+  if (fields && typeof fields === 'object') doc.fields = fields;
+  if (vias === 1 || vias === 2) doc.vias = vias;
+  doc.updatedAt = new Date().toISOString();
+  doc.hash = sha256({ id: doc.id, seq: doc.seq, type: doc.type, patientId: doc.patient_id, fields: doc.fields, createdAt: doc.createdAt });
+  persistDocuments();
+  return res.json({ ok: true, document: doc });
+});
+
+app.post('/api/documents/:docId/sign', (req, res) => {
+  const doc = documentStore.docs[req.params.docId];
+  if (!doc) return res.status(404).json({ error: 'Documento não encontrado.' });
+  const { mode, provider } = req.body || {};
+  const signMode = mode === 'digital' ? 'digital' : 'manual';
+  doc.status = 'assinado';
+  doc.signature = {
+    mode: signMode,
+    provider: typeof provider === 'string' ? provider.slice(0, 40) : (signMode === 'digital' ? 'simulado' : 'manuscrita'),
+    signedAt: new Date().toISOString(),
+    tx_hash: 'SIG-' + Date.now().toString(16) + Math.random().toString(36).slice(2, 8)
+  };
+  doc.updatedAt = doc.signature.signedAt;
+  doc.hash = sha256({ id: doc.id, seq: doc.seq, type: doc.type, patientId: doc.patient_id, fields: doc.fields, createdAt: doc.createdAt, signature: doc.signature });
+  persistDocuments();
+  return res.json({ ok: true, document: doc });
 });
 
 // Handler genérico (sem vazar detalhes internos)

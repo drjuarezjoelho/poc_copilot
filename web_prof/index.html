@@ -36,6 +36,7 @@
                 <a href="javascript:void(0)" id="nav-pacs" class="nav-item" onclick="navigateToSection('dicom-container')"><i data-lucide="image"></i> <span>PACS Central</span></a>
                 <a href="javascript:void(0)" id="nav-upload" class="nav-item" onclick="navigateToSection('upload-container')"><i data-lucide="camera"></i> <span>Upload Exames</span></a>
                 <a href="javascript:void(0)" id="nav-newpatient" class="nav-item" onclick="openNewPatientModal()"><i data-lucide="user-plus"></i> <span>Novo Paciente (IA)</span></a>
+                <a href="javascript:void(0)" id="nav-documents" class="nav-item" onclick="openDocumentsModal()"><i data-lucide="file-text"></i> <span>Documentos</span></a>
             </nav>
             <div class="user-profile" id="user-profile-section">
                 <div class="avatar" id="user-avatar">--</div>
@@ -380,6 +381,34 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeNewPatientModal()">Cancelar</button>
                 <button class="btn btn-primary" id="btn-newpatient-save" onclick="saveNewPatient()"><i data-lucide="user-plus"></i> Salvar Paciente</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ═══ DOCUMENTOS MODAL ═══ -->
+    <div id="documents-modal" class="modal-overlay hidden">
+        <div class="modal-content" style="width: 820px; max-width: 96vw;">
+            <div class="modal-header">
+                <h3>Documentos do Paciente</h3>
+                <button onclick="closeDocumentsModal()" class="btn-close"><i data-lucide="x"></i></button>
+            </div>
+            <div class="modal-body">
+                <div id="doc-patient-label" style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.5rem;"></div>
+                <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:end;">
+                    <label style="flex:1; min-width:220px; font-size:0.8rem;">Tipo<select id="doc-type" class="np-input" onchange="renderDocFields()"></select></label>
+                    <label style="font-size:0.8rem;">Vias<select id="doc-vias" class="np-input"><option value="1">1 via</option><option value="2">2 vias</option></select></label>
+                    <label style="font-size:0.8rem;">Assinatura<select id="doc-signmode" class="np-input"><option value="manual">Manual (imprimir e assinar)</option><option value="digital">Digital (simulada)</option></select></label>
+                </div>
+                <div id="doc-fields" style="margin-top:0.6rem; display:flex; flex-direction:column; gap:0.5rem;"></div>
+                <div style="margin-top:0.75rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                    <button class="btn btn-primary" onclick="generateDocument(true)"><i data-lucide="printer"></i> Assinar e Gerar PDF</button>
+                    <button class="btn btn-secondary" onclick="generateDocument(false)"><i data-lucide="save"></i> Salvar rascunho</button>
+                    <span id="doc-status" style="font-size:0.8rem; color:var(--text-muted); align-self:center;"></span>
+                </div>
+                <div style="margin-top:1rem; border-top:1px solid var(--border); padding-top:0.6rem;">
+                    <h4 style="font-size:0.85rem;">Documentos emitidos</h4>
+                    <div id="doc-list" style="font-size:0.82rem; color:var(--text-muted);">Selecione para ver.</div>
+                </div>
             </div>
         </div>
     </div>
