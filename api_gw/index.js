@@ -27,6 +27,7 @@ const PORT = process.env.PORT || 3000;
 app.disable('x-powered-by');
 
 const COPILOT_SVC_URL = process.env.COPILOT_SVC_URL || 'http://localhost:8000/api/copilot';
+const PEP_BASE_URL = process.env.PEP_BASE_URL || 'http://localhost:3001/api';
 const EXAMS_DIR = path.join(__dirname, 'public', 'exams');
 const DICOM_DIR = path.join(__dirname, 'public', 'dicom');
 
@@ -369,6 +370,36 @@ app.get('/api/gateway/exams/:patientId', ...phiContentGuard, (req, res) => {
 });
 
 // ═══════════════════════════════════════════════════════
+
+// ─── Salvar nota SOAP no prontuário (PEP) ────────────
+app.post('/api/gateway/notes', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const { patient_id, structured, suggestions, alerts } = req.body || {};
+        if (!isValidPatientId(patient_id)) {
+            return res.status(400).json({ error: 'patientId inválido.' });
+        }
+        if (!structured || typeof structured !== 'object') {
+            return res.status(400).json({ error: 'Nota inválida.' });
+        }
+        const clean = {};
+        ['subjective', 'objective', 'assessment', 'plan'].forEach(k => {
+            clean[k] = typeof structured[k] === 'string' ? structured[k].slice(0, 20000) : '';
+        });
+        if (!clean.subjective && !clean.objective && !clean.assessment && !clean.plan) {
+            return res.status(400).json({ error: 'Nota vazia.' });
+        }
+        const resp = await axios.post(`${PEP_BASE_URL}/patients/${encodeURIComponent(patient_id)}/notes`, {
+            structured: clean,
+            author: req.user.name,
+            alerts: Array.isArray(alerts) ? alerts.slice(0, 20) : [],
+            suggestions: Array.isArray(suggestions) ? suggestions.slice(0, 50) : []
+        }, { timeout: 10000 });
+        return res.status(201).json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao salvar nota no prontuário');
+        return res.status(500).json({ error: 'Erro ao salvar a nota no prontuário.' });
+    }
+});
 
 // Serve frontend (web_prof) — assets públicos do app
 app.use(express.static(path.join(__dirname, '..', 'web_prof')));

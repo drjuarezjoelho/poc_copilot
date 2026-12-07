@@ -270,6 +270,7 @@ let silenceTimer = null;
 const SILENCE_TIMEOUT_MS = 5000;
 let lastInterpretationText = '';
 let isRecording = false;
+let lastVoiceResult = null;
 
 function speechErrorText(code) {
     switch (code) {
@@ -458,12 +459,59 @@ async function sendVoiceForStructuring(text) {
             autoShrinkHeight(el);
         }
 
+        lastVoiceResult = { suggestions: data.suggestions || [], alerts: data.alerts || [] };
         renderVoiceAlerts(data.alerts);
         renderSuggestions(data.suggestions);
         resetDictationUI();
         lucide.createIcons();
     } catch (err) {
         console.error("Struct error:", err);
+    }
+}
+
+async function saveNoteToRecord() {
+    if (!currentPatientId) {
+        alert('Selecione um paciente antes de salvar.');
+        return;
+    }
+    const structured = {
+        subjective: (document.getElementById('nlp-s') || {}).value || '',
+        objective: (document.getElementById('nlp-o') || {}).value || '',
+        assessment: (document.getElementById('nlp-a') || {}).value || '',
+        plan: (document.getElementById('nlp-p') || {}).value || ''
+    };
+    if (!structured.subjective && !structured.objective && !structured.assessment && !structured.plan) {
+        alert('A nota está vazia.');
+        return;
+    }
+    const btn = document.getElementById('btn-save-note');
+    const statusEl = document.getElementById('save-note-status');
+    if (btn) btn.disabled = true;
+    if (statusEl) { statusEl.textContent = 'Salvando...'; statusEl.style.color = 'var(--text-muted)'; }
+    try {
+        const res = await fetch('/api/gateway/notes', {
+            method: 'POST',
+            headers: authHeaders(),
+            credentials: 'include',
+            body: JSON.stringify({
+                patient_id: currentPatientId,
+                structured: structured,
+                suggestions: (lastVoiceResult && lastVoiceResult.suggestions) || [],
+                alerts: (lastVoiceResult && lastVoiceResult.alerts) || []
+            })
+        });
+        if (res.status === 401 || res.status === 403) {
+            alert('Sessão expirada ou sem permissão.');
+            return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erro ao salvar');
+        if (statusEl) { statusEl.textContent = 'Nota salva no prontuário.'; statusEl.style.color = 'var(--success)'; }
+    } catch (e) {
+        if (statusEl) { statusEl.textContent = 'Falha ao salvar.'; statusEl.style.color = 'var(--danger)'; }
+        alert('Erro ao salvar a nota: ' + (e && e.message ? e.message : e));
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
