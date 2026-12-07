@@ -75,6 +75,7 @@ function processSelectPatientReminder(sectionId) {
         }
         currentUser = data.user;
         populateUserProfile(data.user);
+        loadPatientList();
     } catch (err) {
         console.error('Auth check failed');
         window.location.href = 'login.html';
@@ -146,22 +147,26 @@ const PATIENT_MOCK_DATA = {
     '2': { name: 'Maria Oliveira', age: '42 anos', agreement: 'Bradesco Saúde', status: 'Recepção', photo: 'assets/patient_2.png' }
 };
 
+let patientDirectory = {};
+
 function renderActivePatientHeader(patientId) {
     const card = document.getElementById('active-patient-card');
-    const data = PATIENT_MOCK_DATA[patientId];
-    
+    const data = patientDirectory[patientId] || PATIENT_MOCK_DATA[patientId];
+
     if (!data) {
         card.classList.add('hidden');
         return;
     }
 
-    document.getElementById('active-patient-name').textContent = data.name;
-    document.getElementById('active-patient-id').textContent = `#PAT-${patientId.padStart(4, '0')}`;
-    document.getElementById('active-patient-age').textContent = data.age;
-    document.getElementById('active-patient-agreement').textContent = data.agreement;
-    document.getElementById('active-patient-status').textContent = data.status;
-    document.getElementById('active-patient-photo').src = data.photo;
-    document.getElementById('active-patient-photo').alt = data.name;
+    document.getElementById('active-patient-name').textContent = data.name || '---';
+    document.getElementById('active-patient-id').textContent = `#PAT-${String(patientId)}`;
+    document.getElementById('active-patient-age').textContent = (data.age != null ? data.age + ' anos' : '-- anos');
+    document.getElementById('active-patient-agreement').textContent = data.insurance || data.agreement || '--';
+    document.getElementById('active-patient-status').textContent = data.status || '--';
+    const photoEl = document.getElementById('active-patient-photo');
+    if (data.photo) { photoEl.src = data.photo; photoEl.style.display = ''; }
+    else { photoEl.removeAttribute('src'); photoEl.style.display = 'none'; }
+    photoEl.alt = data.name || '';
 
     card.classList.remove('hidden');
     lucide.createIcons();
@@ -553,6 +558,205 @@ async function loadLastNote(patientId) {
         section.classList.remove('hidden');
     } catch (e) {
         /* silencioso */
+    }
+}
+
+// ═══════════════════════════════════════════════════════
+// NOVO PACIENTE — Escuta assistida por IA
+// ═══════════════════════════════════════════════════════
+async function loadPatientList() {
+    try {
+        const res = await fetch('/api/gateway/patients', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const list = Array.isArray(data.patients) ? data.patients : [];
+        patientDirectory = {};
+        list.forEach(p => { patientDirectory[p.id] = p; });
+
+        const container = document.querySelector('.patient-list');
+        if (!container) return;
+        container.innerHTML = '';
+        if (list.length === 0) {
+            const p = document.createElement('p');
+            p.style.cssText = 'color:var(--text-muted);font-size:0.85rem;';
+            p.textContent = 'Nenhum paciente. Use "Novo Paciente (IA)".';
+            container.appendChild(p);
+            return;
+        }
+        list.forEach(p => {
+            const btn = document.createElement('button');
+            btn.className = 'patient-card';
+            btn.addEventListener('click', () => fetchData(p.id));
+            const details = document.createElement('div');
+            details.className = 'patient-details';
+            const name = document.createElement('span');
+            name.className = 'patient-name';
+            name.textContent = p.name || 'Paciente';
+            const meta = document.createElement('span');
+            meta.className = 'patient-meta';
+            meta.textContent = (p.age != null ? p.age + ' anos' : '') + (p.insurance ? ' • ' + p.insurance : '');
+            details.appendChild(name);
+            details.appendChild(meta);
+            if (p.chiefComplaint) {
+                const c = document.createElement('span');
+                c.className = 'patient-type';
+                c.textContent = p.chiefComplaint;
+                details.appendChild(c);
+            }
+            btn.appendChild(details);
+            container.appendChild(btn);
+        });
+        if (window.lucide) lucide.createIcons();
+    } catch (e) { /* silencioso */ }
+}
+
+let npRecognition = null;
+let npFinal = '';
+let npRecording = false;
+const NpRecCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (NpRecCtor) {
+    npRecognition = new NpRecCtor();
+    npRecognition.lang = 'pt-BR';
+    npRecognition.continuous = true;
+    npRecognition.interimResults = true;
+    npRecognition.onstart = function () {
+        npRecording = true;
+        const d = document.getElementById('btn-newpatient-dictate');
+        const s = document.getElementById('btn-newpatient-stop');
+        if (d) d.classList.add('hidden');
+        if (s) s.classList.remove('hidden');
+        setNpStatus('Ouvindo... dite o cabeçalho do paciente.');
+    };
+    npRecognition.onresult = function (event) {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) npFinal += event.results[i][0].transcript + ' ';
+            else interim += event.results[i][0].transcript;
+        }
+        const tr = document.getElementById('newpatient-transcript');
+        if (tr) { tr.classList.remove('hidden'); tr.textContent = npFinal + interim; }
+    };
+    npRecognition.onerror = function (event) {
+        if (event.error === 'no-speech' || event.error === 'aborted') return;
+        setNpStatus(speechErrorText(event.error));
+        npRecording = false;
+        resetNpButtons();
+    };
+    npRecognition.onend = function () {
+        if (npRecording) {
+            setTimeout(() => { if (npRecording) { try { npRecognition.start(); } catch (_) {} } }, 250);
+        } else {
+            resetNpButtons();
+        }
+    };
+}
+
+function setNpStatus(msg) { const el = document.getElementById('newpatient-status'); if (el) el.textContent = msg || ''; }
+function resetNpButtons() {
+    const d = document.getElementById('btn-newpatient-dictate');
+    const s = document.getElementById('btn-newpatient-stop');
+    if (d) d.classList.remove('hidden');
+    if (s) s.classList.add('hidden');
+}
+
+function openNewPatientModal() {
+    ['np-name', 'np-age', 'np-gender', 'np-phone', 'np-insurance', 'np-chief', 'np-conditions', 'np-allergies', 'np-medications', 'np-history'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.value = '';
+    });
+    npFinal = ''; npRecording = false;
+    const tr = document.getElementById('newpatient-transcript');
+    if (tr) { tr.classList.add('hidden'); tr.textContent = ''; }
+    setNpStatus('');
+    resetNpButtons();
+    document.getElementById('newpatient-modal').classList.remove('hidden');
+    if (window.lucide) lucide.createIcons();
+}
+
+function closeNewPatientModal() {
+    npRecording = false;
+    if (npRecognition) { try { npRecognition.stop(); } catch (_) {} }
+    document.getElementById('newpatient-modal').classList.add('hidden');
+}
+
+async function startNewPatientDictation() {
+    if (!npRecognition) { alert('Este navegador não suporta ditado por voz. Use Google Chrome ou Microsoft Edge.'); return; }
+    const perm = await ensureMicPermission();
+    if (!perm.ok) { alert(speechErrorText(perm.code)); return; }
+    npFinal = '';
+    npRecording = true;
+    const tr = document.getElementById('newpatient-transcript');
+    if (tr) { tr.classList.remove('hidden'); tr.textContent = ''; }
+    try { npRecognition.start(); } catch (e) {
+        if (!(e && e.name === 'InvalidStateError')) { npRecording = false; alert('Falha ao iniciar: ' + (e && e.message ? e.message : e)); }
+    }
+}
+
+async function stopNewPatientDictation() {
+    npRecording = false;
+    if (npRecognition) { try { npRecognition.stop(); } catch (_) {} }
+    resetNpButtons();
+    const text = npFinal.trim();
+    if (!text) { setNpStatus('Nada foi captado.'); return; }
+    setNpStatus('Estruturando com IA...');
+    try {
+        const res = await fetch('/api/gateway/patients/parse', {
+            method: 'POST', headers: authHeaders(), credentials: 'include',
+            body: JSON.stringify({ raw_text: text })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'erro');
+        fillNewPatientForm(data);
+        setNpStatus('Formulário preenchido. Revise e salve.');
+    } catch (e) {
+        setNpStatus('');
+        alert('Erro ao estruturar: ' + (e && e.message ? e.message : e));
+    }
+}
+
+function fillNewPatientForm(d) {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = (v == null ? '' : String(v)); };
+    set('np-name', d.name); set('np-age', d.age); set('np-gender', d.gender); set('np-phone', d.phone);
+    set('np-insurance', d.insurance); set('np-chief', d.chiefComplaint);
+    set('np-conditions', Array.isArray(d.conditions) ? d.conditions.join(', ') : '');
+    set('np-allergies', Array.isArray(d.allergies) ? d.allergies.join(', ') : '');
+    set('np-medications', Array.isArray(d.medications) ? d.medications.join(', ') : '');
+    set('np-history', d.history);
+}
+
+function splitCsv(s) { return (s || '').split(',').map(x => x.trim()).filter(Boolean); }
+
+async function saveNewPatient() {
+    const name = (document.getElementById('np-name').value || '').trim();
+    if (!name) { alert('Informe o nome do paciente.'); return; }
+    const payload = {
+        name: name,
+        age: document.getElementById('np-age').value || null,
+        gender: document.getElementById('np-gender').value || '',
+        phone: document.getElementById('np-phone').value || '',
+        insurance: document.getElementById('np-insurance').value || '',
+        chiefComplaint: document.getElementById('np-chief').value || '',
+        conditions: splitCsv(document.getElementById('np-conditions').value),
+        allergies: splitCsv(document.getElementById('np-allergies').value),
+        medications: splitCsv(document.getElementById('np-medications').value),
+        history: document.getElementById('np-history').value || ''
+    };
+    const btn = document.getElementById('btn-newpatient-save');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/gateway/patients', {
+            method: 'POST', headers: authHeaders(), credentials: 'include',
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'erro');
+        const newId = data.patient && data.patient.id;
+        closeNewPatientModal();
+        await loadPatientList();
+        if (newId) fetchData(newId);
+    } catch (e) {
+        alert('Erro ao salvar paciente: ' + (e && e.message ? e.message : e));
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 

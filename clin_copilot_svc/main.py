@@ -15,7 +15,7 @@ app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB por requisição
 # Configurações
 PEP_SERVICE_URL = os.getenv("PEP_SERVICE_URL", "http://localhost:3001/api/patients/{id}/context")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-5-5")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 MAX_INPUT_CHARS = 20000
 PATIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -161,6 +161,43 @@ Se não houver alertas, retorne "alerts": [].""" + patient_block
     result.setdefault("suggestions", [])
     result.setdefault("alerts", [])
 
+    return jsonify(result)
+
+
+# ═══ 2b. PARSE PATIENT HEADER (escuta assistida de cadastro) ═══
+@app.route("/api/copilot/parse-patient", methods=["POST"])
+def parse_patient():
+    data = request.get_json(silent=True) or {}
+    raw_text = data.get("raw_text", "")
+    if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_INPUT_CHARS:
+        return jsonify({"error": "Texto inválido."}), 400
+
+    system_prompt = """Você é um assistente de cadastro clínico. A partir da ditação do médico com os dados do paciente,
+extraia os campos em JSON. Não invente dados: use null, [] ou "" quando não informado.
+Formato OBRIGATÓRIO (JSON):
+{
+  "name": "nome completo",
+  "age": 0,
+  "gender": "M|F|outro ou vazio",
+  "phone": "telefone",
+  "insurance": "convênio/plano",
+  "chiefComplaint": "queixa principal",
+  "conditions": ["comorbidades"],
+  "allergies": ["alergias"],
+  "medications": ["medicações em uso"],
+  "history": "histórico relevante"
+}"""
+
+    raw_response = call_claude(system_prompt, f"Ditação do cadastro: {raw_text}")
+    result = extract_json(raw_response, {
+        "name": "", "age": None, "gender": "", "phone": "", "insurance": "",
+        "chiefComplaint": "", "conditions": [], "allergies": [], "medications": [], "history": ""
+    })
+    if not isinstance(result, dict):
+        result = {"name": ""}
+    for k in ["conditions", "allergies", "medications"]:
+        if not isinstance(result.get(k), list):
+            result[k] = []
     return jsonify(result)
 
 

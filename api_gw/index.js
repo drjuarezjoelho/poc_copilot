@@ -371,6 +371,60 @@ app.get('/api/gateway/exams/:patientId', ...phiContentGuard, (req, res) => {
 
 // ═══════════════════════════════════════════════════════
 
+// ─── Pacientes: listar ───────────────────────────────
+app.get('/api/gateway/patients', ...phiContentGuard, async (req, res) => {
+    try {
+        const resp = await axios.get(`${PEP_BASE_URL}/patients`, { timeout: 10000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao listar pacientes');
+        return res.status(500).json({ error: 'Erro ao listar pacientes.' });
+    }
+});
+
+// ─── Pacientes: extrair cabeçalho da ditação (IA) ────
+app.post('/api/gateway/patients/parse', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const rawText = req.body && req.body.raw_text;
+        if (typeof rawText !== 'string' || rawText.length === 0 || rawText.length > 20000) {
+            return res.status(400).json({ error: 'Texto da ditação inválido.' });
+        }
+        const resp = await axios.post(`${COPILOT_SVC_URL}/parse-patient`, { raw_text: rawText }, { timeout: 60000 });
+        return res.json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao extrair cadastro');
+        return res.status(500).json({ error: 'Erro ao extrair os dados do paciente.' });
+    }
+});
+
+// ─── Pacientes: criar ────────────────────────────────
+app.post('/api/gateway/patients', authMiddleware, requireRole(ROLES.MEDICO), async (req, res) => {
+    try {
+        const b = req.body || {};
+        if (typeof b.name !== 'string' || !b.name.trim()) {
+            return res.status(400).json({ error: 'Nome do paciente é obrigatório.' });
+        }
+        const payload = {
+            name: b.name,
+            age: b.age,
+            gender: b.gender,
+            phone: b.phone,
+            insurance: b.insurance,
+            chiefComplaint: b.chiefComplaint,
+            conditions: Array.isArray(b.conditions) ? b.conditions : [],
+            allergies: Array.isArray(b.allergies) ? b.allergies : [],
+            medications: Array.isArray(b.medications) ? b.medications : [],
+            history: b.history,
+            author: req.user.name
+        };
+        const resp = await axios.post(`${PEP_BASE_URL}/patients`, payload, { timeout: 10000 });
+        return res.status(201).json(resp.data);
+    } catch (error) {
+        console.error('[API_GW] Erro ao criar paciente');
+        return res.status(500).json({ error: 'Erro ao criar o paciente.' });
+    }
+});
+
 // ─── Listar notas do paciente (gateway) ──────────────
 app.get('/api/gateway/notes/:patientId', ...phiContentGuard, async (req, res) => {
     try {

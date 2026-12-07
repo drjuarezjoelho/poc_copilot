@@ -35,6 +35,7 @@
                 <a href="javascript:void(0)" id="nav-voice" class="nav-item" onclick="navigateToSection('voice-container')"><i data-lucide="mic"></i> <span>Ditação Inteligente</span></a>
                 <a href="javascript:void(0)" id="nav-pacs" class="nav-item" onclick="navigateToSection('dicom-container')"><i data-lucide="image"></i> <span>PACS Central</span></a>
                 <a href="javascript:void(0)" id="nav-upload" class="nav-item" onclick="navigateToSection('upload-container')"><i data-lucide="camera"></i> <span>Upload Exames</span></a>
+                <a href="javascript:void(0)" id="nav-newpatient" class="nav-item" onclick="openNewPatientModal()"><i data-lucide="user-plus"></i> <span>Novo Paciente (IA)</span></a>
             </nav>
             <div class="user-profile" id="user-profile-section">
                 <div class="avatar" id="user-avatar">--</div>
@@ -343,6 +344,47 @@
     </div>
     
     <!-- ═══ CPOE MODAL ═══ -->
+    <!-- ═══ NOVO PACIENTE (IA) MODAL ═══ -->
+    <div id="newpatient-modal" class="modal-overlay hidden">
+        <div class="modal-content" style="width: 760px; max-width: 94vw;">
+            <div class="modal-header">
+                <h3>Novo Paciente — Escuta Assistida</h3>
+                <button onclick="closeNewPatientModal()" class="btn-close"><i data-lucide="x"></i></button>
+            </div>
+            <div class="modal-body">
+                <p class="section-desc">Dite o cabeçalho (nome, idade, sexo, contato, convênio, queixa, comorbidades, alergias, medicações). A IA preenche o formulário; revise e salve.</p>
+                <div class="action-buttons" style="margin-bottom: 0.75rem;">
+                    <button class="btn btn-primary" id="btn-newpatient-dictate" onclick="startNewPatientDictation()"><i data-lucide="mic"></i> Iniciar Escuta</button>
+                    <button class="btn btn-secondary hidden" id="btn-newpatient-stop" onclick="stopNewPatientDictation()"><i data-lucide="square"></i> Parar e Estruturar</button>
+                    <span id="newpatient-status" style="font-size:0.8rem; color:var(--text-muted); margin-left:0.5rem;"></span>
+                </div>
+                <div id="newpatient-transcript" class="hidden" style="font-size:0.85rem; background:var(--primary-light); border-radius:0.5rem; padding:0.5rem 0.75rem; margin-bottom:0.75rem;"></div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem;">
+                    <label>Nome<input id="np-name" class="np-input"></label>
+                    <label>Idade<input id="np-age" type="number" class="np-input"></label>
+                    <label>Sexo<input id="np-gender" class="np-input"></label>
+                    <label>Telefone<input id="np-phone" class="np-input"></label>
+                    <label>Convênio<input id="np-insurance" class="np-input"></label>
+                    <label>Queixa principal<input id="np-chief" class="np-input"></label>
+                </div>
+                <div style="margin-top:0.6rem; display:flex; flex-direction:column; gap:0.6rem;">
+                    <label>Comorbidades (separadas por vírgula)<input id="np-conditions" class="np-input"></label>
+                    <label>Alergias (separadas por vírgula)<input id="np-allergies" class="np-input"></label>
+                    <label>Medicações em uso (separadas por vírgula)<input id="np-medications" class="np-input"></label>
+                    <label>Histórico<textarea id="np-history" rows="2" class="modal-textarea"></textarea></label>
+                </div>
+                <style>
+                    .np-input { width:100%; padding:0.45rem 0.5rem; border:1px solid #cbd5e1; border-radius:0.5rem; font-size:0.85rem; font-family:inherit; }
+                </style>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeNewPatientModal()">Cancelar</button>
+                <button class="btn btn-primary" id="btn-newpatient-save" onclick="saveNewPatient()"><i data-lucide="user-plus"></i> Salvar Paciente</button>
+            </div>
+        </div>
+    </div>
+
     <div id="cpoe-modal" class="modal-overlay hidden">
         <div class="modal-content" style="width: 700px; max-width: 90vw;">
             <div class="modal-header">
