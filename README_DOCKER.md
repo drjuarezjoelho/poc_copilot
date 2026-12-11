@@ -79,7 +79,8 @@ cd clin_copilot_svc && pip install -r requirements.txt && python -m unittest -v
 
 - **Não há assinatura digital com validade.** O modo "digital" é simulação: o PDF sai com marca d'água
   "SIMULAÇÃO — SEM VALIDADE" e a linha "ASSINATURA DIGITAL SIMULADA — SEM VALIDADE JURÍDICA". Rascunho sai
-  com marca de rascunho. O modo manual imprime só a linha para assinar à mão.
+  com marca de rascunho. O modo manual imprime a linha para assinar à mão e
+  **também** sai marcado ("DEMONSTRAÇÃO — SEM VALIDADE"): nenhum PDF deste PoC sai sem marca d'água.
 - **O nome impresso é o de quem redigiu e assinou**, gravado no documento — não o de quem baixa o PDF.
   Só o autor assina; documento emitido não é reassinado nem editado.
 - **Receita passa pela mesma regra de alergia das notas.** Com alerta, a emissão exige ciência explícita,

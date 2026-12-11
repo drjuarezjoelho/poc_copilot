@@ -30,9 +30,11 @@ function documentStamp(doc) {
     }
     return {
         state: 'manual',
-        statusLabel: 'Emitido para assinatura manuscrita',
-        watermark: null,
-        signatureNote: 'Válido somente com assinatura manuscrita e carimbo do profissional.'
+        statusLabel: 'Emitido por sistema de demonstração — sem validade',
+        // Assinado à mão, o papel passaria por documento. Enquanto isto for um PoC,
+        // o modo manual também sai marcado.
+        watermark: 'DEMONSTRAÇÃO — SEM VALIDADE',
+        signatureNote: 'SISTEMA DE DEMONSTRAÇÃO — DOCUMENTO SEM VALIDADE, MESMO ASSINADO À MÃO'
     };
 }
 
@@ -153,7 +155,7 @@ function renderVia(pdf, { doc, patient, professional, clinic, via, vias, stamp }
     pdf.font('Helvetica-Bold').fontSize(9).fillColor('#000').text(professional.name || '', 130, sigY + 3, { width: 300, align: 'center' });
     pdf.font('Helvetica').fontSize(8).fillColor('#333')
         .text([professional.crm, professional.specialty].filter(Boolean).join('  •  '), 130, sigY + 15, { width: 300, align: 'center' });
-    pdf.font('Helvetica-Bold').fontSize(7).fillColor(stamp.state === 'manual' ? '#333' : '#b91c1c')
+    pdf.font('Helvetica-Bold').fontSize(7).fillColor('#b91c1c')
         .text(stamp.signatureNote, 80, sigY + 27, { width: 400, align: 'center' });
     pdf.fillColor('#000');
 }

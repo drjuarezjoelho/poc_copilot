@@ -1061,7 +1061,7 @@ function collectDocFields(type) {
 
 const DOC_STATUS_LABEL = {
     rascunho: 'rascunho',
-    emitido: 'emitido (assinatura à mão)',
+    emitido: 'emitido (demonstração — sem validade)',
     assinado_simulado: 'assinatura simulada — sem validade',
     assinado: 'registro antigo'
 };
@@ -1117,7 +1117,7 @@ async function generateDocument(sign) {
                 doc = signed.document;
                 msg = signMode === 'digital'
                     ? 'Documento gerado com assinatura SIMULADA — sem validade.'
-                    : 'Documento emitido para assinatura à mão.';
+                    : 'Documento emitido para assinatura à mão — DEMONSTRAÇÃO, sem validade.';
             }
         } else if (alerts.length) {
             msg = 'Rascunho salvo. ALERTA DE ALERGIA: ' + alerts.join(' | ');

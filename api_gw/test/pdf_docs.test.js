@@ -27,11 +27,12 @@ test('assinatura digital é sempre declarada como simulação sem validade', () 
     assert.doesNotMatch(s.signatureNote, /ICP/);
 });
 
-test('modo manual: sem marca, com aviso de que só vale assinado à mão', () => {
+test('modo manual: também sai marcado como demonstração sem validade', () => {
     const s = documentStamp({ ...base, signature: { mode: 'manual' } });
     assert.equal(s.state, 'manual');
-    assert.equal(s.watermark, null);
-    assert.match(s.signatureNote, /manuscrita/);
+    assert.match(s.watermark, /DEMONSTRAÇÃO/);
+    assert.match(s.watermark, /SEM VALIDADE/);
+    assert.match(s.signatureNote, /SEM VALIDADE/);
 });
 
 test('o profissional impresso é o signatário; sem assinatura, o autor', () => {
@@ -59,4 +60,10 @@ test('documento de 1 via tem 1 página; de 2 vias, 2 — sem página em branco',
     const duas = await buildDocumentPdf({ doc: { ...sim, vias: 2 }, patient: { name: 'Paciente fictício' }, clinic: { name: 'Teste' } });
     assert.equal(pages(uma), 1);
     assert.equal(pages(duas), 2);
+});
+
+test('nenhum estado do documento sai sem marca de água', () => {
+    for (const signature of [null, { mode: 'manual' }, { mode: 'digital' }, { mode: 'qualquer' }]) {
+        assert.match(documentStamp({ ...base, signature }).watermark, /SEM VALIDADE/);
+    }
 });
